@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="run_id" doc="Unique recording session ID"/>
+  <arg name="scene_id" doc="Setup or batch ID"/>
+  <arg name="condition" doc="Experiment condition ID"/>
+  <arg name="output_dir" doc="New directory for the JSONL recorder"/>
+  <arg name="model_path" doc="Absolute path to PyTorch detector weights"/>
+  <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
+  <arg name="robot_ip" default="192.168.1.2"/>
+  <arg name="start_robot" default="true"/>
+  <arg name="start_camera" default="true"/>
+  <arg name="start_gripper" default="true"/>
+  <arg name="rviz" default="true"/>
+  <arg name="rqt" default="true"/>
+  <arg name="velocity_scaling"/>
+  <arg name="acceleration_scaling"/>
+  <arg name="task_config" default="$(find aubo_sorting)/config/eye_to_hand_can_real.yaml"/>
+  <arg name="perception_config" default="$(find aubo_sorting)/config/eye_to_hand_can_perception_real.yaml"/>
+  <arg name="queue_config" default="$(find aubo_sorting)/config/eye_to_hand_continuous_real.yaml"/>
+  <arg name="calibration_file" default="$(find aubo_ros_control)/config/aubo_realsense_handeye_eye_on_base.yaml"/>
+  <arg name="gripper_port" default="/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"/>
+  <arg name="planner_id" default="RRTConnectkConfigDefault"/>
+  <arg name="planning_service" default=""/>
+  <arg name="start_trajectory_auditor" default="false"/>
+  <arg name="revalidate_trajectories" value="$(eval arg('start_trajectory_auditor') or arg('planning_service') != '')"/>
+
+  <include file="$(find aubo_sorting)/launch/scenarios/eye_to_hand_yolo_sorting_real.launch" pass_all_args="true">
+    <arg name="continuous_sorting" value="true"/>
+    <arg name="experiment_enabled" value="true"/>
+    <arg name="experiment_run_id" value="$(arg run_id)"/>
+    <arg name="experiment_scene_id" value="$(arg scene_id)"/>
+    <arg name="experiment_condition" value="$(arg condition)"/>
+  </include>
+
+  <node if="$(arg start_trajectory_auditor)" pkg="aubo_thesis_experiments"
+        type="audit_trajectory_node" name="thesis_trajectory_auditor" output="screen" required="true"/>
+  <node pkg="aubo_thesis_experiments" type="record_experiment.py"
+        name="thesis_experiment_recorder" output="screen" required="true">
+    <param name="output_dir" value="$(arg output_dir)"/>
+    <param name="camera_info_topic" value="/camera/color/camera_info"/>
+    <rosparam param="metadata" subst_value="true">{run_id: '$(arg run_id)', scene_id: '$(arg scene_id)', condition: '$(arg condition)', model_path: '$(arg model_path)', calibration_file: '$(arg calibration_file)', queue_config: '$(arg queue_config)'}</rosparam>
+    <rosparam param="hash_files" subst_value="true">['$(arg model_path)', '$(arg calibration_file)', '$(arg task_config)', '$(arg perception_config)', '$(arg queue_config)']</rosparam>
+  </node>
+</launch>

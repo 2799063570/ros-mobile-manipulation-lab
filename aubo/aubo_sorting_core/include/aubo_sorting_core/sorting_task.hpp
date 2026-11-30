@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <condition_variable>
 #include <functional>
+#include <iosfwd>
 #include <map>
 #include <limits>
 #include <memory>
@@ -92,6 +93,17 @@ private:
     std::map<std::string, std::string> grasp_model_names;
   };
 
+  struct EmptyObservation
+  {
+    int frames{0};
+    double elapsed_s{0.0};
+    double valid_frame_age_s{0.0};
+    bool observing{false};
+    bool has_valid_frame{false};
+    bool confirmed{false};
+    const char* last_reset_reason{"initial"};
+  };
+
   void loadParameters();
   void publishProgress(const std::string& phase, const std::string& description);
   void setQueueVisionPhase(QueueVisionPhase phase);
@@ -101,7 +113,8 @@ private:
                           const std::function<bool()>& operation);
   void experimentEvent(const std::string& kind, const std::string& stage,
                        const std::string& description, const std::string& status,
-                       double elapsed = 0.0, std::uint64_t span = 0, std::uint64_t parent = 0);
+                       double elapsed = 0.0, std::uint64_t span = 0, std::uint64_t parent = 0,
+                       const std::function<void(std::ostream&)>& append_fields = {});
   bool pickAndPlaceImpl(const aubo_perception::DetectedObject& detected);
   bool planAndExecuteImpl(const std::string& description, double wrist1_limit);
   bool cartesianToImpl(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete);
@@ -151,6 +164,10 @@ private:
   bool continuousSortingOperation();
   void targetWorker();
   void resetInstanceQueue();
+  // The caller holds queue_mutex_ while resetting or reading the observation window.
+  void resetEmptyObservation(const char* reason);
+  EmptyObservation emptyObservation(const ros::WallTime& now) const;
+  void writeEmptyObservation(std::ostream& out, const EmptyObservation& observation) const;
   void processInstanceFrame(const aubo_perception::DetectedObjectArray& message);
   void publishInstanceQueue();
   void publishCompletedCounts();
@@ -366,7 +383,8 @@ private:
   ros::Time queue_epoch_, queue_last_stamp_;
   ros::WallTime queue_last_frame_, queue_last_source_frame_, queue_empty_since_;
   int queue_empty_frames_{0};
-  std::uint64_t active_instance_id_{0}; // Execution thread only.
+  const char* queue_empty_last_reset_reason_{"initial"};
+  std::atomic<std::uint64_t> active_instance_id_{0}; // Written by the execution thread.
   std::atomic<bool> grasp_secured_{false}; // 夹紧前保留目标的视觉观测，夹紧后才屏蔽夹爪邻域。
   std::atomic<QueueVisionPhase> queue_vision_phase_{QueueVisionPhase::DISABLED};
 };

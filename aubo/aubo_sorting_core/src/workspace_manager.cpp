@@ -201,8 +201,8 @@ bool SortingTask::applyWorkspace(const WorkspaceConfig& workspace, std::string& 
   pending_detection_.reset();
   queue_epoch_ = ros::Time::now();
   queue_last_stamp_ = ros::Time();
-  queue_last_frame_ = queue_last_source_frame_ = queue_empty_since_ = ros::WallTime();
-  queue_empty_frames_ = 0;
+  queue_last_frame_ = queue_last_source_frame_ = ros::WallTime();
+  resetEmptyObservation("workspace_changed");
   queue_vision_phase_.store(QueueVisionPhase::DISABLED);
   queue_lock.unlock();
   publishTargetCache();

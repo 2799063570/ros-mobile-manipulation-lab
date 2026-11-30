@@ -11,6 +11,7 @@
 #include <inspire_gripper/get_copen.h>
 #include <std_msgs/Bool.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <sstream>
 #include <thread>
@@ -177,6 +178,7 @@ void SortingTask::publishProgress(const std::string& phase, const std::string& d
       << "\",\"wall_stamp\":" << ros::WallTime::now().toSec() << '}';
   message.data = out.str();
   progress_publisher_.publish(message);
+  experimentEvent("progress", phase, description, "entered");
 }
 
 void SortingTask::setFailure(const std::string& category, const std::string& detail)
@@ -338,23 +340,23 @@ bool SortingTask::startService(std_srvs::Trigger::Request&,
 bool SortingTask::stopService(std_srvs::Trigger::Request&,
                                    std_srvs::Trigger::Response& response)
 {
+  const auto request_started = std::chrono::steady_clock::now();
+  const auto request_ros_stamp = ros::Time::now();
+  const auto request_wall_stamp = ros::WallTime::now();
+  const auto request_instance_id = active_instance_id_.load();
   std::lock_guard<std::mutex> lock(operation_mutex_);
   stop_requested_.store(true);
+  response.success = true;
   if (gripper_client_)
     gripper_client_->cancelAllGoals();
   else
   {
     inspire_gripper::set_es stop;
-    if (!inspire_stop_client_.call(stop) || !stop.response.setes_accepted)
-    {
-      arm_->stop();
-      response.success = false;
-      response.message = "Inspire stop was not acknowledged";
-      return true;
-    }
+    response.success = inspire_stop_client_.call(stop) && stop.response.setes_accepted;
   }
   arm_->stop();
-  if (!busy_.load() && initialized_.load())
+  response.message = response.success ? "stop requested" : "Inspire stop was not acknowledged";
+  if (response.success && !busy_.load() && initialized_.load())
   {
     // Idle stop must also provide fresh acknowledgement for mission recovery.
     std_msgs::Bool unlocked;
@@ -362,8 +364,16 @@ bool SortingTask::stopService(std_srvs::Trigger::Request&,
     base_lock_publisher_.publish(unlocked);
     publishState(State::STOPPED, "idle stop confirmed");
   }
-  response.success = true;
-  response.message = "stop requested";
+  if (experiment_enabled_) {
+    const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - request_started);
+    experimentEvent("stop_reply", "STOP", response.message,
+                    response.success ? "accepted" : "gripper_unacknowledged", elapsed.count(), 0, 0,
+                    [&](std::ostream& out) {
+                      out << ",\"request_ros_stamp\":" << request_ros_stamp.toSec()
+                          << ",\"request_wall_stamp\":" << request_wall_stamp.toSec()
+                          << ",\"request_instance_id\":" << request_instance_id;
+                    });
+  }
   return true;
 }
 

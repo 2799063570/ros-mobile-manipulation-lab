@@ -33,6 +33,7 @@ class Recorder:
         self.file = (output/'events.jsonl').open('x', encoding='utf-8')
         self.trajectory_file = (output/'trajectories.jsonl').open('x', encoding='utf-8')
         self.audit_file = (output/'audits.jsonl').open('x', encoding='utf-8')
+        self.queue_file = (output/'queue_snapshots.jsonl').open('x', encoding='utf-8')
         manifest = {'schema_version':1, 'started_wall':time.time(), 'python':platform.python_version(),
                     'metadata':rospy.get_param('~metadata', {}),
                     'task_parameters':rospy.get_param('/color_sorting_task', {}),
@@ -53,6 +54,7 @@ class Recorder:
             rospy.Subscriber('/sorting/experiment_events', String, self.event, queue_size=200),
             rospy.Subscriber('/sorting/experiment_trajectory', DisplayTrajectory, self.trajectory, queue_size=20),
             rospy.Subscriber('/sorting/experiment_audit', ExperimentAudit, self.audit, queue_size=5),
+            rospy.Subscriber('/sorting/target_cache', String, self.queue_snapshot, queue_size=50),
             rospy.Subscriber(rospy.get_param('~detections_topic','/sorting/detections'), DetectedObjectArray, self.detections, queue_size=20),
             rospy.Subscriber(rospy.get_param('~feedback_topic','/aubo_i5/aubo_i5_controller/follow_joint_trajectory/feedback'),
                              FollowJointTrajectoryActionFeedback, self.feedback, queue_size=200),
@@ -78,6 +80,18 @@ class Recorder:
     def trajectory(self, msg):
         self.write({'kind':'planned_trajectory', 'ros_stamp':rospy.Time.now().to_sec(),
                     'message':to_dict(msg)}, self.trajectory_file)
+
+    def queue_snapshot(self, msg):
+        receipt = rospy.Time.now().to_sec()
+        try:
+            snapshot = json.loads(msg.data)
+            if not isinstance(snapshot, dict):
+                raise ValueError('queue snapshot must be a JSON object')
+            if snapshot.get('schema_version') == 2 and isinstance(snapshot.get('targets'), dict):
+                self.write({'kind': 'queue_snapshot', 'ros_stamp': receipt,
+                            'snapshot': snapshot}, self.queue_file)
+        except (ValueError, TypeError) as error:
+            rospy.logwarn_throttle(5, 'Invalid queue snapshot: %s', error)
 
     def detections(self, msg):
         self.write({'kind':'detections', 'source_stamp':msg.header.stamp.to_sec(),
@@ -110,6 +124,7 @@ class Recorder:
         with self.lock:
             self.file.close(); self.trajectory_file.close()
             self.audit_file.close()
+            self.queue_file.close()
 
 if __name__ == '__main__':
     rospy.init_node('thesis_experiment_recorder'); Recorder(); rospy.spin()

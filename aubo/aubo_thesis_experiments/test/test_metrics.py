@@ -44,6 +44,25 @@ class Measurements(unittest.TestCase):
         self.assertEqual(result['conditions']['S1']['attempts'],1)
         self.assertEqual(result['diagnostics']['incomplete_attempts'],['a'])
 
+    def test_reservation_before_setup_failure_is_not_a_pick_attempt(self):
+        common = dict(run_id='run', condition='E4')
+        events = [
+            dict(common, kind='stage_begin', span_id=1, parent_span_id=0, stage='reserved_target'),
+            dict(common, kind='stage_end', span_id=2, parent_span_id=1, stage='scene_setup',
+                 status='failure', elapsed_s=.1),
+            dict(common, kind='stage_end', span_id=1, parent_span_id=0, stage='reserved_target',
+                 status='failure', elapsed_s=.2),
+            dict(common, kind='stage_begin', span_id=3, parent_span_id=0, stage='reserved_target'),
+            dict(common, kind='stage_begin', span_id=4, parent_span_id=3, stage='pick_place'),
+            dict(common, kind='attempt_begin', attempt_id='run:5'),
+        ]
+        result = summarize_events(events)
+        self.assertEqual(result['conditions']['E4']['attempts'], 1)
+        self.assertEqual(result['reservations']['E4'],
+                         {'reservations': 2, 'with_recorded_pick_place': 1,
+                          'with_recorded_setup_failure': 1, 'incomplete_reservation_spans': 1})
+        self.assertEqual(summarize_events(events[-1:])['reservations'], {})
+
     def test_exclusive_stage_time_does_not_double_count_children(self):
         common=dict(run_id='run',condition='S1',kind='stage_end')
         events=[dict(common,span_id=1,parent_span_id=0,stage='operation',elapsed_s=10),

@@ -12,6 +12,46 @@
 
 namespace aubo_sorting_core
 {
+void SortingTask::resetEmptyObservation(const char* reason)
+{
+  queue_empty_since_ = ros::WallTime();
+  queue_empty_frames_ = 0;
+  queue_empty_last_reset_reason_ = reason;
+}
+
+SortingTask::EmptyObservation SortingTask::emptyObservation(const ros::WallTime& now) const
+{
+  EmptyObservation observation;
+  observation.frames = queue_empty_frames_;
+  observation.last_reset_reason = queue_empty_last_reset_reason_;
+  observation.observing = observation_ready_.load();
+  observation.has_valid_frame = !queue_last_frame_.isZero();
+  if (observation.has_valid_frame)
+    observation.valid_frame_age_s = (now - queue_last_frame_).toSec();
+  if (!queue_empty_since_.isZero())
+    observation.elapsed_s = (now - queue_empty_since_).toSec();
+  observation.confirmed = observation.observing && !queue_empty_since_.isZero() &&
+      observation.has_valid_frame && observation.valid_frame_age_s <= queue_frame_max_age_ &&
+      observation.elapsed_s >= queue_empty_confirmation_ && observation.frames >= queue_empty_min_frames_;
+  return observation;
+}
+
+void SortingTask::writeEmptyObservation(std::ostream& out, const EmptyObservation& observation) const
+{
+  out << ",\"empty_confirmation\":{\"frame_count\":" << observation.frames
+      << ",\"elapsed_s\":" << observation.elapsed_s
+      << ",\"min_frames\":" << queue_empty_min_frames_
+      << ",\"min_duration_s\":" << queue_empty_confirmation_
+      << ",\"max_frame_age_s\":" << queue_frame_max_age_
+      << ",\"observation_ready\":" << (observation.observing ? "true" : "false")
+      << ",\"confirmed\":" << (observation.confirmed ? "true" : "false")
+      << ",\"last_reset_reason\":\"" << observation.last_reset_reason << '"'
+      << ",\"valid_frame_age_s\":";
+  if (observation.has_valid_frame) out << observation.valid_frame_age_s;
+  else out << "null";
+  out << '}';
+}
+
 void SortingTask::resetInstanceQueue()
 {
   std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -19,8 +59,8 @@ void SortingTask::resetInstanceQueue()
   pending_detection_.reset();
   queue_epoch_ = ros::Time::now();
   queue_last_stamp_ = ros::Time();
-  queue_last_frame_ = queue_last_source_frame_ = queue_empty_since_ = ros::WallTime();
-  queue_empty_frames_ = 0;
+  queue_last_frame_ = queue_last_source_frame_ = ros::WallTime();
+  resetEmptyObservation("queue_reset");
   queue_target_occluded_ = false;
   queue_occlusion_clear_observations_=0;
   queue_occlusion_checked_at_ = ros::WallTime();
@@ -133,7 +173,7 @@ void SortingTask::targetWorker()
         if (!tf_error.empty() && message->header.stamp>queue_epoch_ &&
             message->header.stamp>queue_last_stamp_ && !stop_requested_.load()) {
           queue_last_frame_=ros::WallTime(); queue_target_occluded_=false;
-          queue_empty_since_=ros::WallTime(); queue_empty_frames_=0;
+          resetEmptyObservation("transform_unavailable");
           ROS_WARN_THROTTLE(2.0,"Instance tracker TF unavailable after %.0f ms at source time: %s",
                             queue_tf_wait_timeout_*1000.,tf_error.c_str());
         }
@@ -147,8 +187,7 @@ void SortingTask::targetWorker()
       catch (const std::exception& error) {
         queue_last_frame_ = ros::WallTime();
         queue_target_occluded_=false;
-        queue_empty_since_ = ros::WallTime();
-        queue_empty_frames_ = 0;
+        resetEmptyObservation("frame_error");
         ROS_WARN_THROTTLE(2.0, "Instance tracker rejected frame: %s", error.what());
       }
     }
@@ -183,7 +222,7 @@ void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArra
     // A source-stamped frame with a known optical frame is still a camera
     // heartbeat when the robot deliberately obscures depth/target geometry.
     if (source_frame) queue_last_source_frame_=received;
-    queue_empty_frames_=0; queue_empty_since_=ros::WallTime();
+    resetEmptyObservation("vision_masked");
     return;
   }
   if (vision_phase==QueueVisionPhase::APPROACH && source_frame) {
@@ -194,7 +233,7 @@ void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArra
     queue_occlusion_checked_at_=received;
     if (queue_target_occluded_) {
       queue_last_source_frame_=received;
-      queue_empty_frames_=0; queue_empty_since_=ros::WallTime();
+      resetEmptyObservation("target_occluded");
       return;
     }
   } else {
@@ -203,8 +242,7 @@ void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArra
   }
   if (!message.observation_valid || message.header.frame_id.empty()) {
     queue_last_frame_=ros::WallTime();
-    queue_empty_frames_ = 0;
-    queue_empty_since_ = ros::WallTime();
+    resetEmptyObservation("invalid_observation");
     return;
   }
   // Unmasked frames still require valid geometry. Masked heartbeats above
@@ -307,8 +345,8 @@ void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArra
   }
   const auto now = ros::WallTime::now();
   if (!valid) {
-    queue_last_frame_ = queue_empty_since_ = ros::WallTime();
-    queue_empty_frames_ = 0;
+    queue_last_frame_ = ros::WallTime();
+    resetEmptyObservation("invalid_target_data");
     instance_queue_.invalidate();
     return;
   }
@@ -318,18 +356,18 @@ void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArra
   queue_last_frame_ = now;
   if (observing && valid && samples.empty()) {// 如果是观察模式，且检测到有效目标，且目标队列为空
     instance_queue_.invalidate();
-    if (observation_gap) { queue_empty_since_ = ros::WallTime(); queue_empty_frames_ = 0; }
+    if (observation_gap) resetEmptyObservation("observation_gap");
     if (queue_empty_since_.isZero()) queue_empty_since_ = now;
     ++queue_empty_frames_;
   } else {
-    queue_empty_since_ = ros::WallTime();
-    queue_empty_frames_ = 0;
+    resetEmptyObservation(observing ? "nonempty_observation" : "not_observing");
   }
 }
 
 bool SortingTask::validateReservedTarget()
 {
-  if (!continuous_sorting_ || active_instance_id_ == 0) return true;
+  const auto instance_id = active_instance_id_.load();
+  if (!continuous_sorting_ || instance_id == 0) return true;
   const auto deadline=ros::WallTime::now()+ros::WallDuration(queue_reserved_recheck_timeout_);
   std::string reason;
   do {
@@ -338,7 +376,7 @@ bool SortingTask::validateReservedTarget()
       std::lock_guard<std::mutex> lock(queue_mutex_);
       const auto now = ros::WallTime::now();
       // 已领走的目标允许在机械臂接近时短暂遮挡；仍要求检测流新鲜且不能出现位移证据。
-      const auto found = instance_queue_.tracks().find(active_instance_id_);
+      const auto found = instance_queue_.tracks().find(instance_id);
       if (found == instance_queue_.tracks().end() || found->second.status != ObjectQueue::Status::RESERVED)
         reason = "reservation no longer exists";
       else if (found->second.disturbed) {
@@ -360,7 +398,7 @@ bool SortingTask::validateReservedTarget()
         } else rechecking=true;
       }
       else if (instance_queue_.selection_policy=="top_first" &&
-               instance_queue_.blockingTrackId(found->second.sample,now.toSec(),active_instance_id_))
+               instance_queue_.blockingTrackId(found->second.sample,now.toSec(),instance_id))
         reason="reserved target is covered by a higher object";
       else if (now.toSec() - found->second.last_seen > queue_reserved_max_age_) {
         std::ostringstream detail;
@@ -398,9 +436,18 @@ void SortingTask::publishInstanceQueue()
     stream << ",\"vision_phase\":\"" << (phase==QueueVisionPhase::MASKED ? "masked" :
         (phase==QueueVisionPhase::APPROACH ? "approach" : (phase==QueueVisionPhase::COLLECT ? "collect":"disabled")))
         << "\",\"target_occluded\":" << (queue_target_occluded_ ? "true":"false")
-        << ",\"merged_detections_total\":" << instance_queue_.mergedDetectionsTotal() << ",\"targets\":{";
+        << ",\"merged_detections_total\":" << instance_queue_.mergedDetectionsTotal();
+    const auto stamp = ros::WallTime::now();
+    if (experiment_enabled_) {
+      stream << ",\"snapshot_wall_stamp\":" << stamp.toSec()
+             << ",\"last_detection_ros_stamp\":";
+      if (queue_last_stamp_.isZero()) stream << "null";
+      else stream << queue_last_stamp_.toSec();
+      writeEmptyObservation(stream, emptyObservation(stamp));
+    }
+    stream << ",\"targets\":{";
     bool first = true;
-    const double now = ros::WallTime::now().toSec();
+    const double now = stamp.toSec();
     for (const auto& item : instance_queue_.tracks()) {
       const auto& track = item.second;
       if (!first) stream << ',';
@@ -464,7 +511,8 @@ bool SortingTask::continuousSortingOperation()
   ros::WallRate rate(20);
   while (ros::ok() && !stop_requested_.load()) {
     ObjectQueue::Track target;
-    bool reserved = false, empty = false;
+    bool reserved = false;
+    EmptyObservation empty;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       const auto now = ros::WallTime::now();
@@ -476,13 +524,14 @@ bool SortingTask::continuousSortingOperation()
           !queue_last_frame_.isZero() &&
           (now-queue_last_frame_).toSec() <= queue_frame_max_age_)
         reserved = instance_queue_.reserve(sort_classes_, now.toSec(), target);
-      empty = observation_ready_.load() && !queue_empty_since_.isZero() &&
-          (now-queue_empty_since_).toSec() >= queue_empty_confirmation_ &&
-          (now-queue_last_frame_).toSec() <= queue_frame_max_age_ && queue_empty_frames_ >= queue_empty_min_frames_;
+      empty = emptyObservation(now);
     }
     if (reserved) {
       setQueueVisionPhase(QueueVisionPhase::APPROACH);
       observation_ready_.store(false);
+      active_instance_id_.store(target.id);
+      const auto clear_active = [this](void*) { active_instance_id_.store(0); };
+      std::unique_ptr<void, decltype(clear_active)> active_guard(this, clear_active);
       publishState(State::PICKING, target.sample.category + " #" + std::to_string(target.id));
       publishInstanceQueue();
       auto detected = target.sample.payload;
@@ -491,11 +540,14 @@ bool SortingTask::continuousSortingOperation()
       detected.pose.position.z = target.sample.z;
       // Keep the scene refresh independent from a return to the observation pose.
       bool success = false;
-      active_instance_id_ = target.id;
       grasp_secured_.store(false);
-      const auto clear_active = [this](void*) { active_instance_id_ = 0; };
-      std::unique_ptr<void, decltype(clear_active)> active_guard(this, clear_active);
-      try { success = refreshOctomap() && addTableCollision() && pickAndPlace(detected); }
+      try {
+        success = runExperimentStage("reserved_target", target.sample.category, [&] {
+          return refreshOctomap() &&
+              runExperimentStage("scene_setup", "sorting table", [&] { return addTableCollision(); }) &&
+              pickAndPlace(detected);
+        });
+      }
       catch (...) {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         instance_queue_.finish(target.id, false, ros::WallTime::now().toSec());
@@ -510,22 +562,24 @@ bool SortingTask::continuousSortingOperation()
         // while preserving safe tracks collected earlier in this pick/place.
         queue_epoch_ = ros::Time::now();
         pending_detection_.reset();
-        queue_empty_since_ = ros::WallTime();
-        queue_empty_frames_ = 0;
+        resetEmptyObservation("pick_finished");
       }
       publishInstanceQueue();
       if (!success) {
         queue_vision_phase_.store(QueueVisionPhase::DISABLED);
         return false; // Existing stop/recovery flow owns uncertain gripper state.
       }
+      active_guard.reset();
       queue_vision_phase_.store(QueueVisionPhase::COLLECT);
       publishState(State::DETECTING, "next cached instance");
       deadline = ros::WallTime::now() + ros::WallDuration(target_cache_fallback_delay_);
       continue;
     }
-    if (empty) {
+    if (empty.confirmed) {
       observation_ready_.store(false);
       queue_vision_phase_.store(QueueVisionPhase::DISABLED);
+      experimentEvent("empty_confirmation", "observation", "", "confirmed", 0.0, 0, 0,
+                      [&](std::ostream& out) { writeEmptyObservation(out, empty); });
       if (!finish_named_target_.empty()) {
         publishState(State::HOMING, finish_named_target_);
         return moveNamed(finish_named_target_);
@@ -535,6 +589,8 @@ bool SortingTask::continuousSortingOperation()
     if (ros::WallTime::now() >= deadline) {
       if (observation_ready_.load()) {
         queue_vision_phase_.store(QueueVisionPhase::DISABLED);
+        experimentEvent("empty_confirmation", "observation", "", "timeout", 0.0, 0, 0,
+                        [&](std::ostream& out) { writeEmptyObservation(out, empty); });
         setFailure("DETECTION_FAILED", "no stable instance or valid sustained empty observation");
         return false;
       }
@@ -547,8 +603,8 @@ bool SortingTask::continuousSortingOperation()
         pending_detection_.reset();
         queue_epoch_ = ros::Time::now();
         queue_last_stamp_ = ros::Time();
-        queue_last_frame_ = queue_last_source_frame_ = queue_empty_since_ = ros::WallTime();
-        queue_empty_frames_ = 0;
+        queue_last_frame_ = queue_last_source_frame_ = ros::WallTime();
+        resetEmptyObservation("observation_restart");
       }
       queue_vision_phase_.store(QueueVisionPhase::COLLECT);
       if (!observation()) {

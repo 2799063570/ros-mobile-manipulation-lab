@@ -28,3 +28,6 @@ xf_mic_asr_offline_circle/tmp/*.tar
 
 # Local Codex build artifacts.
 /.codex-build/
+
+# Local thesis drafts, experiment records and figure materials.
+/aubo/毕业论文/

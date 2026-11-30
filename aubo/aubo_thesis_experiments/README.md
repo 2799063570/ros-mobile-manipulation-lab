@@ -65,7 +65,8 @@ rosrun aubo_thesis_experiments make_experiment_matrix.py \
 ## 输出与统计
 
 - `manifest.json`：任务参数、视觉权重SHA256和元数据；支持配置`~repositories`、`~hash_files`记录更多版本。机器人URDF、SRDF和MoveIt规划配置独立保存。
-- `events.jsonl`：对象尝试、嵌套阶段、失败类别、检测和关节误差。阶段耗时用单调时钟计算，ROS时间用于与传感器对齐。
+- `events.jsonl`：对象尝试、嵌套阶段、进度和失败类别、空场确认或超时、停止服务响应、检测和关节误差。阶段耗时用单调时钟计算，ROS时间用于与传感器对齐。
+- `queue_snapshots.jsonl`：连续模式下的实例队列快照，保留编号、关联、遮挡、视觉阶段及空场窗口。空场窗口包含已经累计的有效空帧数、持续时间、最新有效帧年龄和上次重置原因。快照的 `confirmed` 表示当时满足门槛，`events.jsonl` 中 `empty_confirmation/confirmed` 表示任务线程真的选中了空场分支。
 - `trajectories.jsonl`：实际准备执行的RobotTrajectory与起始RobotState。
 - `audits.jsonl`：S1–S4执行前每次复核的完整场景、实际起点和候选路径，连同尝试编号及通过/拒绝结果一起记录。每一行都是独立的JSON，可提取后交给复核CLI；不依赖不同话题的接收顺序配对。
 - 相邻的 `*_nsg/`：每次NSG的请求、完整固定场景、复核和响应，可追溯该候选使用的权重。
@@ -78,6 +79,23 @@ rosrun aubo_thesis_experiments evaluate_experiment.py events events.jsonl \
 ```
 
 统计保留未完成尝试，不把失败样本丢掉；报告独立标注覆盖率。嵌套阶段同时给出inclusive/exclusive耗时，不能把父、子阶段直接相加。`operation`涵盖等待和恢复；`pick_place`从目标选定后开始，不包含此前检测等待。检测消息的采集到接收延迟也不等于纯网络推理耗时。
+
+连续模式中，`reserved_target` 是已领取目标对应的外层阶段，`scene_refresh`、`scene_setup` 和 `pick_place` 会依次尝试。统计结果中的 `reservations` 将领取数、记录到抓放开始的次数、记录到启动前场景准备失败的次数及未完成阶段分开列出。`attempt_begin` 仍在抓放逻辑入口发出，旧批次也可用原口径比较。
+
+停止事件 `stop_reply` 包含请求到达时的 `request_ros_stamp`、`request_wall_stamp`、当时的活动实例编号以及软件处理耗时。机械臂实际停稳需要关节速度反馈，状态机的 `STOPPED` 可从 `progress` 核对。
+
+## 固定相机实机连续分拣
+
+`run_real_experiment.launch` 复用 `aubo_sorting` 的正式实机场景及其队列叠加配置，启用实验日志和被动记录器。启动后由面板操作员发起“前往观察位”和“开始队列分拣”。速度和记录路径需要显式提供：
+
+```bash
+roslaunch aubo_thesis_experiments run_real_experiment.launch \
+  run_id:=E4-pilot-01 scene_id:=fixed_cell condition:=E4_pilot \
+  output_dir:=/absolute/new-directory model_path:=/absolute/GC-yolo.pt \
+  velocity_scaling:=0.10 acceleration_scaling:=0.10
+```
+
+示例速度用于已有工位验收后的低速试跑。`start_robot`、`start_camera` 和 `start_gripper` 可分别设为 false 以复用对应节点，避免重复启动。记录目录必须是新目录。固定实机入口使用 `/camera`、Inspire 夹爪和 RRT-Connect。若已有经联调的 NSG 服务，可指定 `planning_service:=/thesis_experiment/nsg_plan` 和 `start_trajectory_auditor:=true`；实机运动前核对部署验收。
 
 目前反馈误差按全部反馈采样合并统计，区别于论文按轨迹先统计再平均。默认话题与本仓库控制器一致，可用`~feedback_topic`覆盖；没有反馈就输出空值，不能填零。
 

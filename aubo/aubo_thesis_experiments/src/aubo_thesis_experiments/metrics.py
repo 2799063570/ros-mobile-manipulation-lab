@@ -1,7 +1,7 @@
 """Explicit denominators and independent labels for thesis measurements (stdlib)."""
 import math
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 
 def finite(value):
@@ -143,7 +143,21 @@ def summarize_events(events, annotations=()):
             'verified_sort_successes': actual,
             'verified_sort_rate': actual/n if len(annotated) == n else None,
             'verified_sort_rate_annotated_subset': actual/len(annotated) if annotated else None}
-    return {'conditions': summary, 'diagnostics': diagnostics,
+    reservation_summary = defaultdict(Counter)
+    pick_parents = {(span['run_id'], span.get('parent_span_id'))
+                    for span in span_begins.values() if span['stage'] == 'pick_place'}
+    failed_setup_parents = {(span['run_id'], span.get('parent_span_id')) for span in spans.values()
+                            if span['stage'] in ('scene_refresh', 'scene_setup')
+                            and span.get('status') in ('failure', 'exception')}
+    for key, span in span_begins.items():
+        if span['stage'] != 'reserved_target':
+            continue
+        counts = reservation_summary[span['condition']]
+        counts['reservations'] += 1
+        counts['with_recorded_pick_place'] += key in pick_parents
+        counts['with_recorded_setup_failure'] += key in failed_setup_parents and key not in pick_parents
+        counts['incomplete_reservation_spans'] += key not in spans
+    return {'conditions': summary, 'reservations': dict(reservation_summary), 'diagnostics': diagnostics,
             'stages': [{'condition': c, 'stage': s, 'inclusive_s': describe(v['inclusive']),
                         'exclusive_s': describe(v['exclusive'])} for (c,s), v in sorted(stage_values.items())],
             'tracking_error_rad': {k: describe(v) for k,v in sorted(tracking.items())},
