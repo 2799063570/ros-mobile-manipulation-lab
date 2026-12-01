@@ -75,6 +75,7 @@ class RealLaunchTest(unittest.TestCase):
         params = {key: value.value for key, value in config.params.items()}
         names = {node.name for node in config.nodes}
         self.assertIn('ultralytics_yolo', names)
+        self.assertNotIn('nsg_moveit_backend', names)
         self.assertNotIn('tensorrt_yolo', names)
         self.assertEqual(params['/publish_camera_stand/object_id'], 'camera_stand')
         self.assertEqual(len(params['/publish_camera_stand/parts']), 4)
@@ -89,6 +90,31 @@ class RealLaunchTest(unittest.TestCase):
         self.assertEqual(params['/color_sorting_task/queue_tf_wait_timeout'], .15)
         self.assertLessEqual(params['/color_sorting_task/queue_tf_wait_timeout'],
                              params['/color_sorting_task/queue_frame_max_age'])
+
+    def test_real_can_can_opt_in_to_nsg_with_stock_execution(self):
+        config = resolve('eye_to_hand_can_sorting_real.launch', 'use_nsg:=true',
+                         'nsg_device:=cuda', 'nsg_time_scale:=1.25', 'rviz:=false')
+        params = {key: value.value for key, value in config.params.items()}
+        names = {node.name for node in config.nodes}
+        self.assertTrue({'move_group', 'nsg_moveit_bridge', 'nsg_moveit_backend'} <= names)
+        self.assertEqual(params['/move_group/default_planning_pipeline'], 'ompl')
+        self.assertEqual(params['/move_group/planning_pipelines/nsg/planning_plugin'],
+                         'nsg_rrt_minimal/NSGPlanner')
+        self.assertEqual(params['/move_group/disable_capabilities'], '')
+        self.assertEqual(params['/move_group/nsg_execute_action'], '/nsg/execute_trajectory')
+        self.assertEqual(params['/color_sorting_task/planning_pipeline'], 'nsg')
+        self.assertEqual(params['/color_sorting_task/planner_id'], 'NSG-RRT-Connect')
+        self.assertEqual(params['/nsg_moveit_backend/device'], 'cuda')
+        self.assertEqual(params['/nsg_moveit_backend/time_scale'], 1.25)
+        self.assertTrue(params['/nsg_moveit_backend/compact_trajectory'])
+        self.assertFalse(params['/nsg_moveit_backend/dense_trajectory_record'])
+        self.assertFalse(params['/color_sorting_task/auto_start'])
+        self.assertFalse(params['/color_sorting_task/auto_move_to_observation'])
+
+        reused = resolve('eye_to_hand_can_sorting_real.launch', 'use_nsg:=true', 'start_robot:=false')
+        self.assertFalse({'move_group', 'nsg_moveit_bridge', 'nsg_moveit_backend'} &
+                         {node.name for node in reused.nodes})
+        self.assertEqual(reused.params['/color_sorting_task/planning_pipeline'].value, 'nsg')
 
     def test_real_yolo_tensorrt_feeds_the_existing_depth_geometry(self):
         for launch in ('eye_to_hand_can_sorting_real.launch', 'eye_to_hand_yolo_sorting_real.launch'):

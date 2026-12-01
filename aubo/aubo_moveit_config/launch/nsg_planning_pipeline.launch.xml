@@ -3,6 +3,7 @@
   <arg name="disable_capabilities" default=""/>
   <!-- Keep both planners selectable in RViz; NSG is the native default. -->
   <param name="default_planning_pipeline" value="nsg"/>
+  <param name="nsg_execute_action" value="execute_trajectory"/>
   <param name="planning_plugin" value="nsg_rrt_minimal/NSGPlanner"/>
   <param name="request_adapters" value=""/>
   <group ns="planning_pipelines/nsg">

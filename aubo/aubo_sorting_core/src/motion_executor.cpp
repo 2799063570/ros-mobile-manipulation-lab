@@ -10,6 +10,7 @@
 #include <inspire_gripper/get_copen.h>
 #include <control_msgs/JointTolerance.h>
 #include <moveit_msgs/Constraints.h>
+#include <moveit_msgs/GetPositionIK.h>
 #include <moveit_msgs/JointConstraint.h>
 #include <moveit/robot_trajectory/robot_trajectory.h>
 #include <moveit/robot_state/conversions.h>
@@ -72,6 +73,62 @@ bool SortingTask::xyInTargetFrame(const std::string& source_frame,
   }
 }
 
+bool SortingTask::usesNativeNsg() const
+{
+  if (!planning_service_.empty())
+    return false;
+  const auto& pipeline = arm_->getPlanningPipelineId();
+  return (pipeline.empty() ? arm_->getDefaultPlanningPipelineId() : pipeline) == "nsg";
+}
+
+bool SortingTask::executeNsg(const moveit_msgs::RobotTrajectory& trajectory)
+{
+  if (!nsg_execution_client_)
+  {
+    std::string action_name;
+    if (!nh_.getParam("/move_group/nsg_execute_action", action_name) || action_name.empty())
+    {
+      ROS_ERROR("MoveGroup has no NSG validated execution action configured");
+      return false;
+    }
+    nsg_execution_client_.reset(
+        new actionlib::SimpleActionClient<moveit_msgs::ExecuteTrajectoryAction>(action_name, true));
+  }
+  auto& client = *nsg_execution_client_;
+  const auto deadline = ros::WallTime::now() + ros::WallDuration(2.0);
+  while (ros::ok() && !stop_requested_.load() && !client.isServerConnected() &&
+         ros::WallTime::now() < deadline)
+    ros::WallDuration(0.01).sleep();
+  if (!ros::ok() || stop_requested_.load())
+    return false;
+  if (!client.isServerConnected())
+  {
+    ROS_ERROR("NSG validated execution action unavailable");
+    return false;
+  }
+  moveit_msgs::ExecuteTrajectoryGoal goal;
+  goal.trajectory = trajectory;
+  const double duration = trajectory.joint_trajectory.points.back().time_from_start.toSec();
+  const auto execution_deadline = ros::WallTime::now() + ros::WallDuration(2.0 * duration + 30.0);
+  client.sendGoal(goal);
+  while (ros::ok() && !stop_requested_.load() && client.isServerConnected() &&
+         !client.getState().isDone() && ros::WallTime::now() < execution_deadline)
+    ros::WallDuration(0.01).sleep();
+  if (!ros::ok() || stop_requested_.load() || !client.getState().isDone())
+  {
+    client.cancelGoal();
+    if (!stop_requested_.load() && ros::ok())
+      ROS_ERROR("NSG validated execution timed out or lost its action server");
+    return false;
+  }
+  const auto result = client.getResult();
+  const bool success = client.getState() == actionlib::SimpleClientGoalState::SUCCEEDED &&
+      result && result->error_code.val == moveit_msgs::MoveItErrorCodes::SUCCESS;
+  if (!success)
+    ROS_ERROR_STREAM("NSG validated execution failed: " << client.getState().getText());
+  return success;
+}
+
 bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,
                                   const std::string& description,
                                   bool constrain_pregrasp_wrist1)
@@ -79,6 +136,21 @@ bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,
   if (stop_requested_.load())
     return false;
   const bool constrain_wrist1 = constrain_pregrasp_wrist1 && pregrasp_wrist1_limit_ > 0.0;
+  const bool nsg = usesNativeNsg();
+  const std::string saved_pipeline = arm_->getPlanningPipelineId();
+  const std::string saved_planner = arm_->getPlannerId();
+  const auto restore_planner = [&](void*) {
+    arm_->setPlanningPipelineId(saved_pipeline);
+    arm_->setPlannerId(saved_planner);
+  };
+  std::unique_ptr<void, decltype(restore_planner)> planner_guard(
+      nsg && constrain_wrist1 ? this : nullptr, restore_planner);
+  if (planner_guard)
+  {
+    // Pre-grasp needs a wrist bound across the full path.
+    arm_->setPlanningPipelineId("ompl");
+    arm_->setPlannerId("");
+  }
   if (constrain_wrist1)
   {
     // 同一 TCP 位姿存在 wrist1≈0 和 wrist1≈±π 两组逆解；只在预抓取阶段排除翻腕分支。
@@ -99,13 +171,62 @@ bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,
   ROS_INFO_STREAM("Planning arm to " << description << " in " << pose.header.frame_id
                   << " at [" << pose.pose.position.x << ", " << pose.pose.position.y
                   << ", " << pose.pose.position.z << "]");
-  arm_->setPoseTarget(pose, end_effector_link_);// 设置目标姿态(末端执行器的笛卡尔空间位姿)
+  if (nsg && !constrain_wrist1)
+  {
+    const auto current = arm_->getCurrentState(2.0);
+    if (!current || stop_requested_.load())
+    {
+      setFailure("PLANNING_FAILED", description + ": current state unavailable or cancelled");
+      return false;
+    }
+    moveit_msgs::GetPositionIK ik;
+    auto& request = ik.request.ik_request;
+    request.group_name = group_name_;
+    request.ik_link_name = end_effector_link_;
+    request.pose_stamped = pose;
+    request.avoid_collisions = true;
+    request.timeout = ros::Duration(0.2);
+    moveit::core::robotStateToRobotStateMsg(*current, request.robot_state, false);
+    request.robot_state.is_diff = true;  // Preserve the PlanningScene's attached bodies.
+    auto client = nh_.serviceClient<moveit_msgs::GetPositionIK>("/compute_ik");
+    const bool solved = runExperimentStage("ik", description, [&]() {
+      if (!client.call(ik) || ik.response.error_code.val != moveit_msgs::MoveItErrorCodes::SUCCESS)
+        return false;
+      // The IK service returns the whole robot state, including the fingers.
+      const auto& solution = ik.response.solution.joint_state;
+      if (solution.name.size() != solution.position.size())
+        return false;
+      std::map<std::string, double> target;
+      for (const auto& name : arm_->getActiveJoints())
+      {
+        const auto found = std::find(solution.name.begin(), solution.name.end(), name);
+        if (found == solution.name.end())
+          return false;
+        const double value = solution.position[std::distance(solution.name.begin(), found)];
+        if (!std::isfinite(value))
+          return false;
+        target.emplace(name, value);
+      }
+      return arm_->setJointValueTarget(target);
+    });
+    if (!solved || stop_requested_.load())
+    {
+      setFailure("PLANNING_FAILED", description + ": collision-aware TCP IK failed or cancelled");
+      return false;
+    }
+  }
+  else
+  {
+    arm_->setPoseTarget(pose, end_effector_link_);
+  }
   return planAndExecute(description, constrain_wrist1 ? pregrasp_wrist1_limit_ : 0.0) &&
       !stop_requested_.load();
 }
 
 bool SortingTask::planAndExecuteImpl(const std::string& description, double wrist1_limit)
 {
+  const auto started = ros::WallTime::now();
+  const bool nsg = usesNativeNsg();
   arm_->setStartStateToCurrentState();
   moveit::planning_interface::MoveGroupInterface::Plan plan;
   moveit_msgs::MotionPlanRequest request;
@@ -146,9 +267,17 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
   }
   recordPlan(plan);
   if (stop_requested_.load() || !ros::ok()) { arm_->clearPoseTargets(); return false; }
+  const auto execute_started = ros::WallTime::now();
   const bool executed = runExperimentStage("execution", description, [&]() {
+    if (nsg)
+      return executeNsg(plan.trajectory_);
     return arm_->execute(plan) == moveit::planning_interface::MoveItErrorCode::SUCCESS;
   });
+  if (nsg)
+    ROS_INFO("NSG %s: planning %.3f s, trajectory %.3f s, live audit and execution %.3f s (%s)",
+             description.c_str(), (execute_started - started).toSec(),
+             plan.trajectory_.joint_trajectory.points.back().time_from_start.toSec(),
+             (ros::WallTime::now() - execute_started).toSec(), executed ? "success" : "failed");
   arm_->stop();
   arm_->clearPoseTargets();
   const bool success = executed;

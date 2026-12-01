@@ -56,6 +56,7 @@ use_detected_width: false
 grasp_offset_x: 0.0
 grasp_offset_y: 0.0
 planning_time: 12.0
+planning_pipeline: ""
 velocity_scaling: 0.60
 acceleration_scaling: 0.40
 scene_update_timeout: 10.0

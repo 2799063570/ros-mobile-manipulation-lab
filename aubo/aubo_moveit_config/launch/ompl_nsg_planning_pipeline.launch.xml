@@ -1,0 +1,13 @@
+<launch>
+  <arg name="capabilities" default=""/>
+  <arg name="disable_capabilities" default=""/>
+  <param name="default_planning_pipeline" value="ompl"/>
+  <param name="capabilities" value="$(arg capabilities) nsg_rrt_minimal/ExecuteTrajectoryAction"/>
+  <param name="nsg_execute_action" value="/nsg/execute_trajectory"/>
+  <param name="disable_capabilities" value="$(arg disable_capabilities)"/>
+  <include ns="planning_pipelines/ompl" file="$(find aubo_moveit_config)/launch/ompl_planning_pipeline.launch.xml"/>
+  <group ns="planning_pipelines/nsg">
+    <param name="planning_plugin" value="nsg_rrt_minimal/NSGPlanner"/>
+    <param name="request_adapters" value=""/>
+  </group>
+</launch>

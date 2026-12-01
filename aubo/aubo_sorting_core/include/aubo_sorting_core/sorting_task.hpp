@@ -9,6 +9,7 @@
 #include <aubo_sorting_core/SortingTaskConfig.h>
 #include <geometry_msgs/PoseStamped.h>
 #include <moveit/move_group_interface/move_group_interface.h>
+#include <moveit_msgs/ExecuteTrajectoryAction.h>
 #include <moveit/planning_scene_interface/planning_scene_interface.h>
 #include <moveit_msgs/PlanningScene.h>
 #include <moveit_msgs/DisplayTrajectory.h>
@@ -183,6 +184,8 @@ private:
                   bool constrain_pregrasp_wrist1 = false);
   bool moveNamed(const std::string& target);
   bool planAndExecute(const std::string& description, double wrist1_limit = 0.0);
+  bool usesNativeNsg() const;
+  bool executeNsg(const moveit_msgs::RobotTrajectory& trajectory);
   bool cartesianTo(const geometry_msgs::PoseStamped& target_pose,
                    const std::string& description, bool require_complete = false);
   bool liftWithRecovery(double x, double y, const std::string& description);
@@ -239,6 +242,7 @@ private:
   ros::Subscriber planning_scene_subscriber_;
   ros::Subscriber workspace_subscriber_;
   ros::ServiceClient clear_octomap_client_;
+  std::unique_ptr<actionlib::SimpleActionClient<moveit_msgs::ExecuteTrajectoryAction>> nsg_execution_client_;
   ros::ServiceClient inspire_open_client_, inspire_close_client_, inspire_stop_client_, inspire_state_client_;
   ros::ServiceClient inspire_open_limit_client_, inspire_current_open_client_;
   std::string gripper_backend_;

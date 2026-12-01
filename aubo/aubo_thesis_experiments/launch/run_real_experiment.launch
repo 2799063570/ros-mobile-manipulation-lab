@@ -19,8 +19,9 @@
   <arg name="queue_config" default="$(find aubo_sorting)/config/eye_to_hand_continuous_real.yaml"/>
   <arg name="calibration_file" default="$(find aubo_ros_control)/config/aubo_realsense_handeye_eye_on_base.yaml"/>
   <arg name="gripper_port" default="/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"/>
-  <arg name="planner_id" default="RRTConnectkConfigDefault"/>
+  <arg name="use_nsg" default="false"/>
   <arg name="planning_service" default=""/>
+  <arg name="planner_id" default="$(eval 'NSG-RRT-Connect' if arg('use_nsg') and not arg('planning_service') else 'RRTConnectkConfigDefault')"/>
   <arg name="start_trajectory_auditor" default="false"/>
   <arg name="revalidate_trajectories" value="$(eval arg('start_trajectory_auditor') or arg('planning_service') != '')"/>
 

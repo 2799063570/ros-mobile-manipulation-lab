@@ -16,6 +16,12 @@
   <!-- Reuse an already running real hardware/MoveIt session. -->
   <arg name="start_robot" default="true"/>
   <arg name="hybrid_control_enabled" default="false"/>
+  <arg name="use_nsg" default="false" doc="Use NSG for unconstrained arm planning"/>
+  <arg name="start_nsg_backend" default="$(arg start_robot)"/>
+  <arg name="nsg_device" default="cpu"/>
+  <arg name="nsg_time_scale" default="1.0"/>
+  <arg name="nsg_compact_trajectory" default="true" doc="Transmit exact quintic segment boundaries"/>
+  <arg name="nsg_dense_record" default="false" doc="Also record the 100 Hz trajectory preview"/>
   <arg name="camera_serial_no" default=""/>
   <arg name="start_camera" default="true"/>
   <arg name="calibration_file" default="$(find aubo_ros_control)/config/aubo_realsense_handeye_eye_on_base.yaml"/>
@@ -61,6 +67,7 @@
   <include if="$(arg start_robot)" file="$(find aubo_ros_control)/launch/aubo_real_bringup.launch">
     <arg name="robot_ip" value="$(arg robot_ip)"/>
     <arg name="hybrid_control_enabled" value="$(arg hybrid_control_enabled)"/>
+    <arg name="pipeline" value="$(eval 'ompl_nsg' if arg('use_nsg') else 'ompl')"/>
     <arg name="use_rviz" value="$(arg rviz)"/>
     <arg name="rviz_config" value="$(arg rviz_config)"/>
     <arg name="robot_xacro" value="$(arg robot_xacro)"/>
@@ -69,6 +76,18 @@
     <arg name="motion_bag_prefix" value="$(arg motion_bag_prefix)"/>
     <arg name="motion_trace_capacity" value="$(arg motion_trace_capacity)"/>
   </include>
+
+  <group if="$(eval arg('use_nsg') and arg('start_nsg_backend'))">
+    <node pkg="nsg_rrt_minimal" type="nsg_moveit_bridge" name="nsg_moveit_bridge" output="screen"/>
+    <node pkg="nsg_rrt_minimal" type="moveit_backend.py" name="nsg_moveit_backend" output="screen" clear_params="true">
+      <param name="device" value="$(arg nsg_device)"/>
+      <param name="velocity_scale" value="1.0"/>
+      <param name="acceleration_scale" value="1.0"/>
+      <param name="time_scale" value="$(arg nsg_time_scale)"/>
+      <param name="compact_trajectory" value="$(arg nsg_compact_trajectory)"/>
+      <param name="dense_trajectory_record" value="$(arg nsg_dense_record)"/>
+    </node>
+  </group>
 
   <!-- Scene geometry must also load when reusing an existing MoveIt session. -->
   <include if="$(arg publish_sorting_box)" file="$(find aubo_planning)/launch/publish_sorting_box.launch">
@@ -95,7 +114,7 @@
   </include>
 
   <include file="$(find aubo_sorting)/launch/sorting.launch">
-    <arg name="planner_id" value="$(arg planner_id)"/>
+    <arg name="planner_id" value="$(eval 'NSG-RRT-Connect' if arg('use_nsg') and not arg('planning_service') and not arg('planner_id') else arg('planner_id'))"/>
     <arg name="planning_service" value="$(arg planning_service)"/>
     <arg name="experiment_enabled" value="$(arg experiment_enabled)"/>
     <arg name="experiment_run_id" value="$(arg experiment_run_id)"/>
@@ -129,6 +148,8 @@
     <arg name="auto_start" value="$(arg auto_start)"/>
     <arg name="use_grasp_attachment" value="false"/>
   </include>
+  <param if="$(eval arg('use_nsg') and arg('start_task') and not arg('planning_service'))"
+         name="/color_sorting_task/planning_pipeline" value="nsg"/>
 
   <!-- 实机入口的速度参数在节点启动前统一覆盖任务 YAML。 -->
   <param name="/color_sorting_task/velocity_scaling" value="$(arg velocity_scaling)"/>

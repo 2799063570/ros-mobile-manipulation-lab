@@ -59,6 +59,46 @@ YOLO 示例使用 `can` 类别，罐体直径 5 cm、轴向长度 10 cm，默认
 切换场景后须重启 Gazebo。算法入口 `yolo_sorting.launch` 本身不启动或替换仿真环境。
 
 
+## 眼在手外工位使用 NSG-RRT-Connect
+
+在包含本地 `nsg_rrt_minimal` 源码、权重和 PyTorch 环境的工作空间根目录编译并启动：
+
+```bash
+source /opt/ros/noetic/setup.bash
+catkin_make --pkg nsg_rrt_minimal aubo_sorting_core -DPYTHON_EXECUTABLE=/usr/bin/python3
+source devel/setup.bash
+roslaunch aubo_sorting eye_to_hand_can_sorting_real.launch use_nsg:=true
+```
+
+分拣和观察位移动仍由显式服务触发。使用 `start_robot:=false` 时，已有 MoveGroup 需用
+`pipeline:=ompl_nsg` 启动。有常驻 NSG 后端时直接复用；仅缺桥接和后端时可传
+`start_nsg_backend:=true`。NSG 默认使用 CPU，可用 `nsg_device:=cuda` 选择 CUDA。
+
+| 分拣阶段 | 规划方式 |
+| --- | --- |
+| 命名关节位 | NSG 直接用 SRDF 六轴关节目标 |
+| 高位转运到预放置点 | MoveIt 对 TCP 位姿做碰撞感知 IK，NSG 规划六轴关节路径 |
+| 预抓取 | OMPL 处理原有的全路径 `wrist1_joint` 约束 |
+| 下降、抬升、放置和退离 | 原有的碰撞感知笛卡尔规划 |
+
+桌面、料盒和相机支架由此工位的 launch 发布到同一个 PlanningScene。NSG 从每次请求的
+冻结场景读取世界几何，变换到 `base_link` 后按表面积分配采样额度，生成 `2048 × 3`
+米制 XYZ 输入。可在 RViz 查看 `/nsg/scene_surface_cloud`。相同几何、点数与随机种子的
+连续请求复用采样结果。路径检查仍使用本次完整场景，NSG 轨迹下发前再检查最新场景、
+起点和控制器插值的速度、加速度及 jerk。
+
+`/sorting/detections` 提供抓取目标。要让桌上其他已检测物体参与避障，可将跟踪实例的稳定位姿、
+尺寸和固定 ID 通过 `/apply_planning_scene` 写成 `CollisionObject`。物体移动或离开时更新或删除
+该 ID。加入当前抓取件时，还应同时实现抓取阶段的接触规则，以及夹紧后的附着和放置后更新。
+
+分拣默认传输每段五次样条的起终节点，MoveIt 沿控制器插值曲线复检。
+`nsg_dense_record:=true` 可额外保存 100 Hz 预览，`nsg_compact_trajectory:=false` 可恢复稠密传输。
+
+`nsg_time_scale` 是 NSG 轨迹的额外时长倍率，分拣默认 `1.0`。原工位请求的速度和加速度
+缩放仍作用于 NSG，且轨迹受真机 V/A/J 限值约束。看任务日志 `NSG ... planning ... trajectory
+... live audit and execution ...` 可以分别测全局规划、预计运动时长和执行。完整分拣周期还包括
+笛卡尔动作、夹爪和感知等待。
+
 ## Hybrid 与视觉伺服应用入口
 
 hybrid 组合入口位于 `aubo_sorting`；独立视觉伺服入口和共用底层入口位于

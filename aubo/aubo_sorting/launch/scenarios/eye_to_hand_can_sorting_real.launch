@@ -13,6 +13,12 @@
   <arg name="yolo_engine" default="" doc="TensorRT engine path; empty selects PyTorch"/>
   <arg name="yolo_gpu_device" default="0" doc="CUDA device index for TensorRT"/>
   <arg name="start_robot" default="true"/>
+  <arg name="use_nsg" default="false"/>
+  <arg name="start_nsg_backend" default="$(arg start_robot)"/>
+  <arg name="nsg_device" default="cpu"/>
+  <arg name="nsg_time_scale" default="1.0"/>
+  <arg name="nsg_compact_trajectory" default="true" doc="Transmit exact quintic segment boundaries"/>
+  <arg name="nsg_dense_record" default="false" doc="Also record the 100 Hz trajectory preview"/>
   <arg name="start_camera" default="true"/>
   <arg name="start_gripper" default="true"/>
   <arg name="start_perception" default="true"/>
