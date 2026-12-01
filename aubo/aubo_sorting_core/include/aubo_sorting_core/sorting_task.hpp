@@ -180,6 +180,7 @@ private:
   geometry_msgs::PoseStamped makePose(double x, double y, double z) const;
   bool xyInTargetFrame(const std::string& source_frame, const std::vector<double>& xy,
                        double& x, double& y);
+  bool moveToPreplace(double x, double y, double z, const std::string& category);
   bool moveToPose(const geometry_msgs::PoseStamped& pose, const std::string& description,
                   bool constrain_pregrasp_wrist1 = false);
   bool moveNamed(const std::string& target);
@@ -287,6 +288,7 @@ private:
   std::string height_mode_{"table"};
   bool allow_stacked_objects_{false};
   bool use_detected_angle_{false}, use_detected_width_{false};
+  std::vector<std::string> symmetric_place_classes_;
   bool use_place_object_yaw_{false};
   double place_object_yaw_{0.0}; // Object long-axis yaw in target_frame; gripper is pi-symmetric.
   double active_grasp_angle_{0.0}, height_tolerance_{0.02};

@@ -4,6 +4,8 @@
 [`cartesian_remote_real.launch`](../aubo/aubo_remote_bridge/launch/cartesian_remote_real.launch)。
 本文梳理默认 `backend=sdk` 的程序调用、状态机、控制算法、线程时序和参数；不代表完成了新的实机验证。
 
+使用轨迹跟踪节点让末端连续画圆时，见[第 17 节 实机伺服画圆](#17-实机伺服画圆)。
+
 本文的计算分成三个层次：**遥控输入的理想值、当前算法生成的轨迹值、实机测量值**。前两者可以从代码离线复算；第三者需要采集反馈或外部测量，文中的演算数字均不作为实机精度结论。
 
 需要按计算顺序阅读时，可依次查看：第4.7～4.9节的深度/速度/位移换算，第6.7～6.10节的URDF、DH、雅可比与逆解（第6.7.5～6.7.8节按单级矩阵→直接连乘→最终4×4结果组织，第6.7.9节提取六输入六输出列向量，第6.8.3～6.8.5节给出求导过程），第7.4～7.5节的积分和增益，第8.7节的实际下发，以及第15～16节的误差计算和离线复算程序。
@@ -2248,3 +2250,97 @@ python3 /tmp/aubo_jog_math_example.py \
 2026-11-04统一参数来源后重新提取并运行本节程序，全部断言通过。从当前URDF读取到 `d1,a2,a3,d4,d5,d6,lt=[0.122,0.408,0.376,0.1215,0.1025,0.094,0.120] m`；与修改前程序进行100组角度对照，原始URDF计算结果未变，DH连乘、闭式位姿及闭式雅可比在 `1e-14`容差内一致。理想DH与理想URDF最大矩阵元素差约 `7.49e-16`；HOME点理想DH减原始URDF的TCP位置差为 `(-0.000408141,0.002461937,0.002017596) mm`。这一区别来自固定旋转理想化，原始URDF仍是数值基准。
 
 其中 `/tmp/aubo_jog_math_example.py`是自行保存上面代码的路径，不是仓库已有控制脚本。若模型、工具或参数修改，必须重新计算并更新文中的表格；离线结果吻合只表示这些计算可以复现，不表示实机执行性能已通过验证。
+
+## 17. 实机伺服画圆
+
+### 17.1 启动与控制链路
+
+在已编译 `aubo_ros_control` 和 `aubo_trajectory_tracking` 的工作空间中启动。先结束已有的串口遥控 launch 或其他点动指令源，并确认机械臂停稳。`tracking_real.launch` 会启动一套 `cartesian_jog_real.launch`，执行 SDK 登录、上电和透传初始化，等待显式的运动请求。跟踪面板和 RViz 默认开启。[实机 launch](../aubo/aubo_trajectory_tracking/launch/tracking_real.launch) · [编译与启动说明](../aubo/aubo_trajectory_tracking/README.md#启动)
+
+```bash
+source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
+roslaunch aubo_trajectory_tracking tracking_real.launch robot_ip:=192.168.1.2
+```
+
+上层使用 `config:=/绝对路径/tracking.yaml` 加载自定义跟踪参数，底层使用 `jog_config:=/绝对路径/cartesian_jog.yaml`。如果已经单独启动了 `cartesian_jog_real.launch panel:=false`，且该后端是唯一的运动指令执行端，可以运行 `roslaunch aubo_trajectory_tracking tracking.launch` 接入上层。
+
+```text
+解析圆轨迹 + 实际 TCP 位置反馈
+  → trajectory_tracking（名义 50 Hz，计算基坐标系下的 XYZ 线速度）
+  → /cartesian_jog/command（TwistStamped，角速度字段为零）
+  → aubo_cartesian_jog（姿态保持、雅可比逆解、限速及制动碰撞检查）
+  → 5 ms 关节位置点 → SDK 按需组批供点 → 控制柜
+  → /cartesian_jog/sdk_joint_states → KDL 正运动学 → 实际 TCP 位置
+```
+
+画圆的线速度由参考速度前馈和实际 TCP 位置纠偏组成。实机默认 `kp=1.0 s⁻¹`、`ki=kd=0`，加速度前馈时间为 `0 s`。前馈限于 `max_speed` 的 80%，默认纠偏限于 20%，合量仍受 `max_speed` 约束。关节速度、加速度、平滑和安全检查沿用第 6～8 节的底层流程。原始六轴反馈用于跟踪和新鲜度检查，补齐夹爪关节后的 `/joint_states` 用于规划场景。[跟踪节点](../aubo/aubo_trajectory_tracking/src/trajectory_tracker.cpp) · [外环控制实现](../aubo/aubo_trajectory_tracking/src/tracking_control.h)
+
+### 17.2 圆的起点、半径和速度
+
+预览成功时记录实际 TCP `p₀`。在 `xy` 平面上，`p₀` 位于圆周，圆心是 `p₀ − (r, 0, 0)`。`xz`、`yz` 同样沿基坐标系对应的两条轴展开，圆心偏向第一条轴的负方向。
+
+```text
+u = clamp(t / T, 0, 1)
+s = 10u³ − 15u⁴ + 6u⁵
+θ = 2π × cycles × s
+p_ref(t) = p₀ + [r(cos θ − 1), r sin θ, 0]    # xy 平面
+v_ref,max = 1.875 × 2π × cycles × r / T
+```
+
+五次时间缩放使起点和终点的参考速度、参考加速度均为零。整数圈结束时参考 TCP 回到 `p₀`。圆相对起点的最大位移是直径，参数检查要求 `2r ≤ max_extent` 且 `v_ref,max ≤ 0.8 × max_speed`。[圆轨迹与参数检查](../aubo/aubo_trajectory_tracking/src/tracking_curve.h)
+
+| 参数 | 实机默认值 | 含义 |
+| --- | --- | --- |
+| `shape / plane / cycles` | `circle / xy / 1` | 基坐标系 XY 平面单圈 |
+| `radius` | `0.03 m` | 半径 30 mm，最大相对位移 60 mm |
+| `duration` | `40 s` | 从起点到参考轨迹闭合的时长，随后进入末点收敛 |
+| `max_speed` | `0.015 m/s` | 上层合速度上限 15 mm/s，默认圆的参考峰值约 8.84 mm/s |
+| `max_extent` | `0.25 m` | 允许的相对起点最大位移 |
+| `max_error` | `0.04 m` | 运行时 TCP 跟踪误差超过 40 mm 则触发故障停止 |
+| `settle_tolerance / settle_speed / settle_timeout` | `0.002 m / 0.003 m/s / 15 s` | 末点位置容差、速度阈值、最长收敛等待 |
+
+表中参数加载到 `/trajectory_tracking`。[实机默认配置](../aubo/aubo_trajectory_tracking/config/tracking.yaml)
+
+### 17.3 从预览到停止
+
+1. 等待原始关节反馈有效、底层 `/cartesian_jog/state` 为 `DISABLED`，跟踪准备状态为 `PREVIEW_READY`。在面板选择 `circle`，设置平面、半径、圈数、总时长和速度上限。
+2. 可以直接使用当前位置。如果需要换起点，先点“搜索推荐起点”，检查 RViz 紫色候选曲线，再显式点“移动到推荐起点”，等准备状态为 `ARRIVED`。
+3. 点击“更新预览”。默认启用整圈可行性检查，在固定末端姿态下逐点检查连续逆解、关节限位、规划场景碰撞、奇异性及关节速度和加速度预算。检查以模型和规划场景中的障碍物为依据，执行时仍有底层制动检查。成功后记录当前实际 TCP 并冻结本轮参数，RViz 青色线显示参考圆。修改参数或改变起始姿态后重新预览。开始时还会检查 TCP 相对预览起点的偏移，默认容差为 2 mm。[起点与整圈检查](../aubo/aubo_trajectory_tracking/src/trajectory_preparation.cpp)
+4. 准备状态为 `START_READY` 时点击“开始跟踪”。上层请求底层使能，进入 `ARMING`，持续发送零速度至少 0.3 s。收到新的使能状态后进入 `RUNNING`，按 ROS 时间推进圆轨迹。橙色线显示反馈重建的实际 TCP 路径。
+5. 参考时间结束后进入 `SETTLING`。默认要求末点位置误差在 2 mm 内，原始和趋势 TCP 速度均不超过 3 mm/s，连续满足 0.5 s 后请求禁用。上层收到禁用成功应答后显示 `COMPLETED`。超时、反馈或底层状态过期、误差超限等故障会触发零速度与禁用请求。
+6. 途中可点“停止”，面板会请求取消起点准备并停止跟踪。软件停止后，控制柜中已提交的点和减速尾段仍可能继续执行。下一轮需重新预览并显式开始。[面板与 ROS 接口](../aubo/aubo_trajectory_tracking/README.md#可视化与接口)
+
+### 17.4 无界面操作与数据查看
+
+无界面启动时在实机命令末尾加 `panel:=false rviz:=false`。在已加载工作空间环境的终端中，先确认参数和准备状态，预览成功且状态到达 `START_READY` 后，再单独调用开始服务。
+
+```bash
+rostopic echo -n 1 /trajectory_tracking/readiness
+rosparam get /trajectory_tracking
+rosservice call /trajectory_tracking/preview
+rostopic echo -n 1 /trajectory_tracking/readiness
+```
+
+```bash
+# 请求实机开始画圆
+rosservice call /trajectory_tracking/start
+```
+
+需要中途停止画圆时执行下列命令。如果正在移动到推荐起点，调用 `/trajectory_preparation/stop`。
+
+```bash
+rosservice call /trajectory_tracking/stop
+```
+
+| 要查看的内容 | 话题或入口 |
+| --- | --- |
+| 准备条件、运行阶段和故障原因 | `/trajectory_tracking/readiness`、`/trajectory_tracking/state`、`/cartesian_jog/state` |
+| 参考圆、实际 TCP 路径、瞬时/峰值/RMS 误差 | `/trajectory_tracking/reference_path`、`/trajectory_tracking/actual_path`、`/trajectory_tracking/metrics` |
+| 外环指令、六轴样本和伺服诊断 | `/trajectory_tracking/command_telemetry`、`/trajectory_tracking/joint_samples`、`/trajectory_tracking/servo_samples` |
+| 导出曲线和原始数据 | 面板“跟踪曲线 / 导出”，或使用只读实验采集器 |
+
+观察外环指令使用 `/trajectory_tracking/command_telemetry`，因为跟踪开始时要求 `/cartesian_jog/command` 恰好有一个执行订阅者。RMS 使用各反馈时间戳对应的参考位置与实际 TCP 的三维位置差，包含末点收敛阶段。实际 TCP 由 SDK 关节反馈和 URDF 正运动学重建。[采集与对比说明](../aubo/aubo_trajectory_tracking/EXPERIMENTS.md)
+
+### 17.5 已有实机记录
+
+2026-11-02 的实验记录包含 12 轮有效的实机 XY 单圈，半径 120 mm、参考时长 40 s。该任务的基线为 `kp=2.0`、`ki=kd=0`、加速度前馈 `0.100 s`、`max_speed=0.07 m/s`。两轮基线的 TCP 跟踪 RMS 分别为 0.9254 mm 和 0.9676 mm，统计口径为关节反馈重建的 TCP。另一次 SDK 同步发送耗时 112.72 ms，超过 100 ms 预算并中断，之后经现场确认停稳、恢复起点并补测。基线配置可通过 `config:=` 显式加载，默认启动仍读取第 17.2 节的 30 mm 圆配置。[实验记录说明](../aubo/aubo_trajectory_tracking/EXPERIMENTS.md#自动闭环实机矩阵会请求运动) · [实验基线 YAML](../aubo/aubo_trajectory_tracking/config/tracking_experiment_baseline.yaml)

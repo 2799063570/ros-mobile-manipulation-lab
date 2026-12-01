@@ -72,12 +72,14 @@ roslaunch aubo_sorting eye_to_hand_can_sorting_real.launch use_nsg:=true
 
 分拣和观察位移动仍由显式服务触发。使用 `start_robot:=false` 时，已有 MoveGroup 需用
 `pipeline:=ompl_nsg` 启动。有常驻 NSG 后端时直接复用；仅缺桥接和后端时可传
-`start_nsg_backend:=true`。NSG 默认使用 CPU，可用 `nsg_device:=cuda` 选择 CUDA。
+`start_nsg_backend:=true`。分拣 NSG 默认使用 CUDA，可用 `nsg_device:=cpu` 切换到 CPU。
+GPU 版本复用已导出的 LibTorch 模型和 CUDA Graph，通过空间碰撞采样和 MoveIt 轨迹复检后接受双段路径。
+`nsg_gpu_acceleration:=false` 可在同一块 GPU 上切回 PyTorch 和完整建树，供对照测试。
 
 | 分拣阶段 | 规划方式 |
 | --- | --- |
 | 命名关节位 | NSG 直接用 SRDF 六轴关节目标 |
-| 高位转运到预放置点 | MoveIt 对 TCP 位姿做碰撞感知 IK，NSG 规划六轴关节路径 |
+| 高位转运到预放置点 | 对 `symmetric_place_classes` 中的类别（罐体场景配置为 `can`），在同一 MoveIt 场景中评估原方向和绕竖直轴转 180° 的方向，优先选择预计时长较短的无碰直连，再交给 NSG 规划。其余类别或无可行直连时沿用单姿态 IK |
 | 预抓取 | OMPL 处理原有的全路径 `wrist1_joint` 约束 |
 | 下降、抬升、放置和退离 | 原有的碰撞感知笛卡尔规划 |
 

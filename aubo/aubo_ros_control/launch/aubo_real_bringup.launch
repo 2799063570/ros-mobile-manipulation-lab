@@ -58,8 +58,9 @@
 
   <!-- 硬件控制器发布 /aubo_i5/joint_states，而 MoveIt 和 TF 使用全局
        /joint_states，因此在这里做一次话题汇聚。 -->
-  <node name="aubo_joint_state_relay" pkg="joint_state_publisher"
-        type="joint_state_publisher" output="screen">
+  <node name="aubo_joint_state_relay" pkg="aubo_ros_control"
+        type="feedback_joint_states.py" output="screen">
+    <rosparam param="default_positions">{joint1: 0.0, joint2: 0.0}</rosparam>
     <rosparam param="source_list">[/aubo_i5/joint_states]</rosparam>
   </node>
 

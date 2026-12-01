@@ -16,6 +16,8 @@
 #include <moveit/robot_state/conversions.h>
 #include <moveit/trajectory_processing/iterative_time_parameterization.h>
 #include <tf/transform_datatypes.h>
+#include <moveit_msgs/GetPlanningScene.h>
+#include <aubo_sorting_core/direct_place.hpp>
 #include <trajectory_msgs/JointTrajectoryPoint.h>
 #include <algorithm>
 #include <cmath>
@@ -127,6 +129,50 @@ bool SortingTask::executeNsg(const moveit_msgs::RobotTrajectory& trajectory)
   if (!success)
     ROS_ERROR_STREAM("NSG validated execution failed: " << client.getState().getText());
   return success;
+}
+
+bool SortingTask::moveToPreplace(double x, double y, double z, const std::string& category)
+{
+  const auto pose = makePose(x, y, z);
+  const std::string description = category + " pre-place";
+  if (!usesNativeNsg() || std::find(symmetric_place_classes_.begin(), symmetric_place_classes_.end(), category) ==
+      symmetric_place_classes_.end())
+    return moveToPose(pose, description);
+  if (stop_requested_.load()) return false;
+  DirectPlaceTarget chosen;
+  const bool found = runExperimentStage("ik", description, [&]() {
+    moveit_msgs::GetPlanningScene srv;
+    srv.request.components.components = 1023;
+    auto client = nh_.serviceClient<moveit_msgs::GetPlanningScene>("/get_planning_scene");
+    planning_scene::PlanningScene scene(arm_->getRobotModel());
+    if (!client.call(srv) || srv.response.scene.is_diff || !scene.setPlanningSceneMsg(srv.response.scene))
+      return false;
+    auto alternative = pose;
+    tf::Quaternion orientation;
+    tf::quaternionMsgToTF(pose.pose.orientation, orientation);
+    tf::quaternionTFToMsg(tf::createQuaternionFromYaw(std::acos(-1.0)) * orientation, alternative.pose.orientation);
+    const auto* group = scene.getRobotModel()->getJointModelGroup(group_name_);
+    if (!group) return false;
+    std::vector<double> jerk;
+    const double scale = nh_.param("/nsg_moveit_backend/jerk_scale", .5);
+    for (const auto& name : group->getVariableNames())
+    {
+      double limit;
+      if (!nh_.getParam("/ruckig/" + name + "/jerk_limit", limit)) return false;
+      jerk.push_back(scale * limit);
+    }
+    return selectDirectPlace(scene, group_name_, end_effector_link_, {pose, alternative},
+        std::min(velocity_scaling_, nh_.param("/nsg_moveit_backend/velocity_scale", .5)),
+        std::min(acceleration_scaling_, nh_.param("/nsg_moveit_backend/acceleration_scale", .5)), jerk, chosen);
+  });
+  if (stop_requested_.load()) return false;
+  if (!found) return moveToPose(pose, description);
+  if (!arm_->setJointValueTarget(chosen.joints)) return false;
+  ROS_INFO("NSG symmetric pre-place: branch %zu, estimated direct duration %.3f s", chosen.pose_index, chosen.duration);
+  if (!planAndExecute(description)) return false;
+  // Keep the selected orientation during Cartesian descent and retreat.
+  if (chosen.pose_index == 1) active_grasp_angle_ += std::acos(-1.0);
+  return true;
 }
 
 bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,

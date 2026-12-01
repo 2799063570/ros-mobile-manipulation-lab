@@ -21,6 +21,7 @@ minimum_gripper_height: 0.06  # tcp_link 抓取/放置下降终点至少高于�
 grasp_rpy: [3.141592653589793, 0.0, 1.5707963267948966]
 # 物体长轴在 base_link XY 平面内沿 X 轴放置；闭合轴沿 Y，抬升后在高位转正。
 place_object_yaw: 0.0
+symmetric_place_classes: [can]  # 仅罐子预放置允许绕竖轴旋转半圈
 # Closer working observation pose, derived from offline IK/reference-scene checks.
 # See real_sort_ready_reference.json; real_observe remains the measured finish pose.
 observation_named_target: real_sort_ready

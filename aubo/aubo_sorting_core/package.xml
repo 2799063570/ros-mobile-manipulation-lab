@@ -24,6 +24,7 @@
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>tf</depend>
+  <depend>tf2_eigen</depend>
   <depend>trajectory_msgs</depend>
   <depend>urdf</depend>
   <exec_depend>moveit_commander</exec_depend>

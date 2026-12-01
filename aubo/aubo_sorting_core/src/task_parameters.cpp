@@ -32,6 +32,7 @@ namespace aubo_sorting_core
     private_nh_.param("allow_stacked_objects", allow_stacked_objects_, false);
     private_nh_.param("use_detected_angle", use_detected_angle_, false);
     private_nh_.param("use_detected_width", use_detected_width_, false);
+    private_nh_.getParam("symmetric_place_classes", symmetric_place_classes_);
     use_place_object_yaw_ = private_nh_.hasParam("place_object_yaw");
     if (use_place_object_yaw_ &&
         (!private_nh_.getParam("place_object_yaw", place_object_yaw_) || !std::isfinite(place_object_yaw_)))

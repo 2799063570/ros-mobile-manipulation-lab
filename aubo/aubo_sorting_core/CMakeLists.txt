@@ -22,6 +22,7 @@ find_package(catkin REQUIRED COMPONENTS
   std_msgs
   std_srvs
   tf
+  tf2_eigen
   trajectory_msgs
   urdf
 )
@@ -52,6 +53,7 @@ catkin_package(
     std_msgs
     std_srvs
     tf
+    tf2_eigen
     trajectory_msgs
     urdf
 )
@@ -67,6 +69,7 @@ add_library(color_sorting_task
   src/target_tracking.cpp
   src/instance_tracking.cpp
   src/workspace_manager.cpp
+  src/direct_place.cpp
   src/motion_executor.cpp
   src/grasp_attachment.cpp
   src/pick_place.cpp

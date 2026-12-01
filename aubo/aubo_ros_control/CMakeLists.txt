@@ -51,6 +51,7 @@ generate_dynamic_reconfigure_options(
 )
 
 catkin_install_python(PROGRAMS
+  scripts/feedback_joint_states.py
   scripts/analyze_moveit_motion.py
   scripts/analyze_hardware_trace.py
   scripts/analyze_motion_timing.py

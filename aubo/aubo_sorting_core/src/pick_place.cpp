@@ -157,7 +157,7 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
   }
   publishProgress("PREPLACE", category);
   if (!xyInTargetFrame(place_frame_, place->second, place_x, place_y) ||      // 将目标放置位置转换到目标坐标系下
-      !moveToPose(makePose(place_x, place_y, preplace_z), category + " pre-place"))  // 移动到目标放置位置上方
+      !moveToPreplace(place_x, place_y, preplace_z, category))  // 移动到目标放置位置上方
     return false;
   setQueueVisionPhase(QueueVisionPhase::MASKED);
   publishProgress("PLACE", category);

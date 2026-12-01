@@ -107,6 +107,7 @@ class RealLaunchTest(unittest.TestCase):
         self.assertEqual(params['/nsg_moveit_backend/device'], 'cuda')
         self.assertEqual(params['/nsg_moveit_backend/time_scale'], 1.25)
         self.assertTrue(params['/nsg_moveit_backend/compact_trajectory'])
+        self.assertTrue(params['/nsg_moveit_backend/neural_bridge'])
         self.assertFalse(params['/nsg_moveit_backend/dense_trajectory_record'])
         self.assertFalse(params['/color_sorting_task/auto_start'])
         self.assertFalse(params['/color_sorting_task/auto_move_to_observation'])

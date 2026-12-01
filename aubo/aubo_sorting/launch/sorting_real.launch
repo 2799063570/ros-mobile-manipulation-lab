@@ -18,7 +18,8 @@
   <arg name="hybrid_control_enabled" default="false"/>
   <arg name="use_nsg" default="false" doc="Use NSG for unconstrained arm planning"/>
   <arg name="start_nsg_backend" default="$(arg start_robot)"/>
-  <arg name="nsg_device" default="cpu"/>
+  <arg name="nsg_device" default="cuda"/>
+  <arg name="nsg_gpu_acceleration" default="true"/>
   <arg name="nsg_time_scale" default="1.0"/>
   <arg name="nsg_compact_trajectory" default="true" doc="Transmit exact quintic segment boundaries"/>
   <arg name="nsg_dense_record" default="false" doc="Also record the 100 Hz trajectory preview"/>
@@ -81,6 +82,10 @@
     <node pkg="nsg_rrt_minimal" type="nsg_moveit_bridge" name="nsg_moveit_bridge" output="screen"/>
     <node pkg="nsg_rrt_minimal" type="moveit_backend.py" name="nsg_moveit_backend" output="screen" clear_params="true">
       <param name="device" value="$(arg nsg_device)"/>
+      <env name="NSG_GPU_ACCELERATION" value="$(arg nsg_gpu_acceleration)"/>
+      <param name="scene_sampling_seed" value="42"/>
+      <param name="binary_cloud_record" value="true"/>
+      <param name="neural_bridge" value="$(arg nsg_gpu_acceleration)"/>
       <param name="velocity_scale" value="1.0"/>
       <param name="acceleration_scale" value="1.0"/>
       <param name="time_scale" value="$(arg nsg_time_scale)"/>
