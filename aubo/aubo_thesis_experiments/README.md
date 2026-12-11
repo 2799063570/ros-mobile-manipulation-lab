@@ -99,6 +99,52 @@ roslaunch aubo_thesis_experiments run_real_experiment.launch \
 
 目前反馈误差按全部反馈采样合并统计，区别于论文按轨迹先统计再平均。默认话题与本仓库控制器一致，可用`~feedback_topic`覆盖；没有反馈就输出空值，不能填零。
 
+## E5 同起终点的实机配对规划和六轴轨迹图
+
+一对使用同一组六轴起终点和同一份完整 PlanningScene。默认比较顺序为 NSG、RRT-Connect，跨场景可用 `--first rrt_connect` 反向平衡。台面和障碍布置固定，规划场景须包含实物障碍。执行期间暂停其他运动入口，由操作员手动复位并分别发起两个算法的实验。
+
+在部署机重新编译本包，加载 ROS Noetic 工作空间。先启动工位 MoveIt、实际关节反馈和场景，再启动下面两项。若已有同名审计服务，将 `start_trajectory_auditor:=false` 传给 launch。NSG 仍使用另一个工作空间里的严格 Python `/compute_neural_path` 及已验收的训练权重。
+
+```bash
+roslaunch aubo_thesis_experiments paired_planning.launch
+
+# 另一个已加载工作空间的终端
+rosrun aubo_thesis_experiments nsg_moveit_adapter.py _output_dir:="$HOME/e5_nsg_batch01"
+```
+
+分别用原操作界面将机械臂移动到现场选定的起点和终点，停稳后各执行一次 `capture`。输出目录与运行编号按实际任务单更换。规划命令只调用规划和复核服务。下面的 0.10 是低速试跑示例。
+
+```bash
+mkdir -p "$HOME/e5"
+rosrun aubo_thesis_experiments paired_joint_experiment.py capture --output "$HOME/e5/start.json"
+# 将机械臂移到实测终点并停稳后
+rosrun aubo_thesis_experiments paired_joint_experiment.py capture --output "$HOME/e5/goal.json"
+rosrun aubo_thesis_experiments paired_joint_experiment.py plan \
+  --start "$HOME/e5/start.json" --goal "$HOME/e5/goal.json" --output "$HOME/e5/scene01_pair01" \
+  --velocity 0.10 --acceleration 0.10 --planning-time 5
+```
+
+两路原始规划结果单独保存。原始端点与指定端点的偏差均须在 0.001 rad 以内，之后把首末路点统一到指定关节角，再使用同一套 MoveIt 时间参数化、Ruckig 和样条限额适配器，并复核时间化后的样条采样点。RRT-Connect 使用工位 OMPL YAML 中的 `RRTConnect`。`--planning-time` 是 MoveIt 请求预算，NSG 的后端超时由其部署参数控制。比较规划耗时前须核对两边的时间预算以及日志中的服务耗时、规划器报时和时间化开销。
+
+现场核对保存的轨迹后，先把机械臂复位到同一个起点。下列两个 `execute` 命令分别请求实机运动，中间由操作员复位，每次用新的运行编号。程序发送之前检查同一工位的碰撞几何、关节起点和样条。实际起点容差为每轴 0.005 rad，实际角度随记录保存。
+
+```bash
+rosrun aubo_thesis_experiments paired_joint_experiment.py execute "$HOME/e5/scene01_pair01" nsg --run-id nsg01
+# 确认已停稳，再复位到同一个起点
+rosrun aubo_thesis_experiments paired_joint_experiment.py execute "$HOME/e5/scene01_pair01" rrt_connect --run-id rrt01
+```
+
+执行走 MoveIt 的 `/execute_trajectory`。默认采集 `/aubo_i5/aubo_i5_controller/follow_joint_trajectory` 下的目标、反馈和结果，实际话题不同可用 `--controller` 指定动作命名空间。采集程序按目标 ID 匹配反馈，并核对控制器收到的路点、时间、速度和加速度与已保存轨迹一致。场景包含动态更新的 OctoMap 时，先在现场建立并保存静态障碍场景，再对同一场景做配对，场景发生变化的执行会被拒绝。样条复核采用离散采样。
+
+每个算法目录保留原始规划响应、规划路点、时间化轨迹以及成功或失败原因。每个运行目录保留 `execution_check.json`、原始 `controller.jsonl`、`feedback.csv` 和 `execution_status.json`。图使用同一条动作反馈中的 `desired.positions` 和 `actual.positions`，时间来自控制器本轮的运行时钟，源时间戳也写入 CSV。
+
+```bash
+rosrun aubo_thesis_experiments plot_paired_joints.py "$HOME/e5/scene01_pair01" \
+  --nsg-run nsg01 --rrt-run rrt01 --output "$HOME/e5/scene01_pair01_figure"
+```
+
+出图仅需 Python 和 Matplotlib。可将配对目录复制回分析机，用本包的 `src` 加入 `PYTHONPATH`，直接运行绘图脚本。输出 3 行 × 2 列的六轴曲线和 `source_data.csv`，图保存为 SVG、PDF、PNG、600 dpi TIFF。实线为期望角，虚线为实测角，时间轴保留两次运动各自的实际时长。作图检查首末反馈距指令起终点在 0.25 s 内，途中采样间隔超过 0.25 s 时断开连线。每张图对应一对明确指定的执行记录。
+
 ## 三维定位、角度和宽度误差
 
 复制 `config/localization_samples.csv`，在至少覆盖不同位置/角度/距离/类别的独立样本中记录预测与真值。坐标单位m、角度rad，预测与真值使用同一明确坐标系。真值不能直接取生成预测的同一深度值或同一标定拟合点；标定验证应使用留出观测。失败样本也保留，`valid=0`。

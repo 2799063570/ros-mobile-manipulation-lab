@@ -1,0 +1,9 @@
+moveit_msgs/MotionPlanRequest motion_plan_request
+moveit_msgs/PlanningScene scene
+moveit_msgs/RobotTrajectory trajectory
+bool check_only
+---
+bool success
+string reason
+moveit_msgs/RobotTrajectory trajectory
+uint32 samples_checked

@@ -15,7 +15,9 @@ from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import MoveItErrorCodes
 from moveit_msgs.srv import GetMotionPlan, GetMotionPlanResponse, GetPositionIK, GetPositionIKRequest
 from motion_planning.srv import GetNeuralPlan, GetNeuralPlanRequest
-from aubo_thesis_experiments.srv import SnapshotScene, AuditTrajectory, AuditTrajectoryRequest
+from aubo_thesis_experiments.srv import (
+    SnapshotScene, AuditTrajectory, AuditTrajectoryRequest, PlanOnScene, PlanOnSceneResponse,
+)
 from aubo_thesis_experiments.ros_codec import to_dict
 
 class Adapter:
@@ -37,6 +39,7 @@ class Adapter:
         if len(self.names) != 6 or len(set(self.names)) != 6:
             raise RuntimeError('expected six unique NSG joint names')
         self.server = rospy.Service('/thesis_experiment/nsg_plan', GetMotionPlan, self.plan)
+        self.frozen_server = rospy.Service('/thesis_experiment/nsg_on_scene', PlanOnScene, self.plan_frozen)
 
     def goal(self, req, start):
         for constraints in req.goal_constraints:
@@ -70,19 +73,29 @@ class Adapter:
         with self.lock:
             return self.plan_serial(request)
 
-    def plan_serial(self, request):
+    def plan_frozen(self, request):
+        with self.lock:
+            result = self.plan_serial(request, frozen=request)
+        return PlanOnSceneResponse(motion_plan_response=result.motion_plan_response)
+
+    def plan_serial(self, request, frozen=None):
         started = time.monotonic()
         result = GetMotionPlanResponse()
         result.motion_plan_response.error_code.val = MoveItErrorCodes.PLANNING_FAILED
-        record = {'request':to_dict(request), 'neural_metadata':self.metadata, 'started_wall':time.time()}
+        record = {'request':{'motion_plan_request':to_dict(request.motion_plan_request)}, 'neural_metadata':self.metadata,
+                  'started_wall':time.time(), 'caller_supplied_scene':frozen is not None}
         try:
             if rospy.get_param('/compute_neural_path/metadata') != self.metadata:
                 raise ValueError('neural backend metadata changed; restart this experiment adapter')
             req = request.motion_plan_request
             if req.trajectory_constraints.constraints:
                 raise ValueError('trajectory constraints unsupported by NSG adapter')
-            frozen = self.snapshot(rospy.get_param('~max_obstacles',10000))
-            if not frozen.success: raise ValueError(frozen.reason)
+            if frozen is None:
+                frozen = self.snapshot(rospy.get_param('~max_obstacles',10000))
+                if not frozen.success:
+                    raise ValueError(frozen.reason)
+            if frozen.scene.is_diff:
+                raise ValueError('NSG requires a complete planning scene')
             if frozen.frame_id.lstrip('/') != self.base_frame.lstrip('/'):
                 raise ValueError('planning frame differs from NSG FK base frame')
             record['scene'] = to_dict(frozen.scene)
@@ -106,7 +119,9 @@ class Adapter:
             # World AABBs include occupied OctoMap leaves. Do not also supply
             # collision objects in planning_scene, which would duplicate them.
             neural_req.obs_flattened = frozen.obs_flattened
+            neural_started = time.monotonic()
             planned = self.neural(neural_req)
+            record['neural_service_wall_s'] = time.monotonic() - neural_started
             if not planned.success: raise ValueError('NSG did not find a valid candidate')
             if set(planned.trajectory.joint_names) != set(self.names):
                 raise ValueError('NSG trajectory joint names differ from robot')

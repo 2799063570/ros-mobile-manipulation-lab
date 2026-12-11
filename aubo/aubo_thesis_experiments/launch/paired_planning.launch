@@ -1,0 +1,10 @@
+<launch>
+  <!-- Run alongside the real-workcell MoveIt and the strict Python NSG adapter. -->
+  <arg name="start_trajectory_auditor" default="true"/>
+  <node if="$(arg start_trajectory_auditor)" pkg="aubo_thesis_experiments"
+        type="audit_trajectory_node" name="thesis_trajectory_auditor" required="true" output="screen"/>
+  <node pkg="aubo_thesis_experiments" type="paired_planning_node" name="paired_planning"
+        required="true" output="screen">
+    <rosparam command="load" file="$(find aubo_moveit_config)/config/ompl_planning.yaml"/>
+  </node>
+</launch>

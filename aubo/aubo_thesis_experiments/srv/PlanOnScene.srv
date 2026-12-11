@@ -1,0 +1,7 @@
+# Plan against the caller's complete snapshot. Only NSG consumes the AABBs.
+moveit_msgs/MotionPlanRequest motion_plan_request
+moveit_msgs/PlanningScene scene
+string frame_id
+float64[] obs_flattened
+---
+moveit_msgs/MotionPlanResponse motion_plan_response
