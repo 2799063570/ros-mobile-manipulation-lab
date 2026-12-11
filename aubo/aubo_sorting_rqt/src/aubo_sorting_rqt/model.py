@@ -36,6 +36,7 @@ PARAMETERS = (
     ('queue_merge_overlap', '较小框面积重叠比例', .05, 1., .05, 2),
 )
 PLANNER_PARAMETERS = ('planning_pipeline', 'planner_id')
+DETECTION_MODELS = {'yolo11n': 'YOLO11n-OBB', 'gc_yolo': 'GC-YOLO'}
 
 
 def add_plugin_arguments(parser):

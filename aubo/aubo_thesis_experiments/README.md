@@ -2,6 +2,115 @@
 
 本包将已有感知、MoveIt分拣与 `motion_planning` 的真实Python NSG服务连接起来，并记录可复算的数据。新增代码不代表实验已经完成，没有自动生成实测结果。普通分拣入口默认不开启日志、不切换规划器；本包启动入口也不会自动启动分拣或移动到观察位。
 
+## 三项实机实验
+
+编译后重新加载工作空间，重启实验或分拣节点。
+
+```bash
+cd /home/zlab/aubo/ros_mobile_manipulation_lab
+catkin_make --pkg aubo_perception aubo_sorting_core aubo_sorting_rqt aubo_thesis_experiments
+source devel/setup.bash
+```
+
+### 1. D435i 检测对比
+
+```bash
+roslaunch aubo_thesis_experiments experiment_workbench.launch start_camera:=true
+```
+
+已有 D435i 节点时使用 `start_camera:=false`。默认读取 `/camera/color/image_raw`，可用 `image_topic` 覆盖。默认权重为本机的 `yolo11n-obb.pt` 和 `GC-yolo.pt`。可用 `yolo11n_model_path`、`model_path`、`python` 和 `device` 覆盖。用于论文比较时，两份权重应来自相同类别和数据划分。
+
+在「目标检测对比」点击「捕获一帧并比较」。两个模型接收同一原始 RGB 帧，界面并排显示框、各类别数量和单帧推理用时。第一次遇到输入分辨率时先分别预热，每次比较交替运行顺序。默认保存置信度 ≥ 0.001 的预测，预览显示 ≥ 0.25 的框。点「保存本帧」后，所选目录会新增一个样本子目录，包含原图、两张标注图和 `capture.json`。JSON 保留相机源时间戳、旋转框、置信度、权重 SHA256 和推理参数。
+
+```bash
+rosrun aubo_thesis_experiments analyze_detection.py ~/aubo_experiments/detection \
+  --output ~/aubo_experiments/detection_report
+
+rosrun aubo_thesis_experiments analyze_detection.py ~/aubo_experiments/detection \
+  --labels ~/aubo_experiments/labels --classes bottle can box --confidence 0.25 --iou 0.50 \
+  --output ~/aubo_experiments/detection_labeled_report
+```
+
+在原图上独立标注真值，文件名为 `<样本目录名>.txt`，类别顺序以实际标注 ID 为准。支持归一化 YOLO OBB（类别和四个顶点）和 YOLO XYWH（类别、中心点、宽高）。确认空场时保存空标签文件，缺少标签的样本仍保留在耗时统计中。报告输出每帧 CSV、算法汇总 CSV 和 JSON。有真值时另输出逐类 Precision、Recall、F1、AP50、AP50–95，匹配使用多边形 IoU 和一对一匹配。AP 受捕获时的最低置信度和最大框数限制。同一批数据使用相同模型及推理配置。
+
+### 2. 盒子障碍与配对规划
+
+使用实机分拣工位以及启动了原生 NSG 后端的 MoveIt。若工位已经启动，直接运行下面的工作台命令。只启动工位做规划对比时，可使用实验 3 的 launch 并传入 `start_task:=false start_perception:=false start_camera:=false start_gripper:=false rqt:=false`。
+
+```bash
+roslaunch aubo_thesis_experiments experiment_workbench.launch \
+  start_detection:=false start_paired_planning:=true
+```
+
+1. 在分拣台上摆好盒子，测量每个盒子的**中心**、长宽高和绕 Z 轴偏航。在「障碍物配对规划」填写相同数据，坐标与尺寸单位为 m，角度为 °，默认坐标系为 `base_link`。点击「应用到 PlanningScene」，程序通过 TF 转到 MoveIt 的规划坐标系，在 RViz 核对结果。已有桌面、相机支架和容器保留。做无盒子对照时，移走实物、清空表格并应用。
+2. 分别在选定的起点和终点停稳后点击「记录起点」「记录终点」。点击「配对规划」，两路规划使用同一完整场景、同一起终点和相同请求预算。界面显示规划耗时、关节空间路径长度或失败原因，也可将所选轨迹发布至 RViz 预览。执行记录采用各自时间化流程，NSG 保留原生样条并加入起步过渡，RRT-Connect 使用 MoveIt 时间化；两路都做轨迹复核。比较执行时长时需计入这些时间化差异。
+3. 如需运动，先复位到共同起点，保持实物和规划场景一致，并让其他运动入口空闲。选择算法后点击「执行所选轨迹」并确认。执行前会重新核对场景、起点及轨迹。另一条轨迹需在再次复位后单独执行。
+4. 点击「保存规划与执行记录」导出当前配对目录。每个算法保留原始规划、时间化轨迹和路点 CSV；执行记录包含控制器原始消息、期望与实测六轴角度的 `feedback.csv` 和执行状态。两路都完成并保存时，可使用下文的 `plot_paired_joints.py` 对照绘图。保存前的数据位于当前工作台的临时目录，改设场景或重新规划前请先导出需要保留的配对。
+
+### 3. 分拣算法组合
+
+```bash
+roslaunch aubo_thesis_experiments sorting_comparison_real.launch
+```
+
+在现有分拣 rqt 的「在线调参与算法」页，空闲时选择 YOLO11n-OBB 或 GC-YOLO，再选择 `ompl / RRTConnect` 或 `nsg / NSG-RRT-Connect`，点击「应用在线参数」。以服务器回读值为准，也可导出参数 YAML 保存本轮组合。检测切换后目标队列重新累积新模型观测。调好算法后按原流程回到观察位并开始分拣。入口默认速度、加速度比例均为 0.10，可通过 launch 参数覆盖。
+
+## 第五章任务单入口
+
+`chapter5_experiment.py` 读取《第五章实验方案》配套的七张任务表，保留原随机顺序、样件编号和布局配对。每批一个新目录，`design.json` 保存任务行、输入 CSV 和视觉权重的 SHA-256。开新批时用原始任务单目录作为输入。下例的 12 s、0.10 和 0.10 是预备批次参数，现场验收后可另建正式批次。
+
+```bash
+source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
+E=/home/zlab/aubo/arm_ws/src/motion_planning/实验
+B="$E/采集批次/ch5_prepare01"
+# ch5_prepare01 已建好。另建批次时替换目标目录。
+rosrun aubo_thesis_experiments chapter5_experiment.py init "$E/实验任务单" "$E/采集批次/ch5_02" \
+  --planning-time 12 --velocity-scale 0.10 --acceleration-scale 0.10 \
+  --vision-model /home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt
+rosrun aubo_thesis_experiments chapter5_experiment.py show "$B" E4-01-near
+rosrun aubo_thesis_experiments chapter5_experiment.py round-command "$B" E4-01-near
+```
+
+`round-command` 打印该轮的 launch 命令。采集器把任务行和设计文件哈希写进会话的 `manifest.json`。E4 空场 C–E、E6 F1–F4 的命令只启动被动采集器，配合已启动、已启用实验事件且 run_id 一致的隔离仿真任务和方案规定的输入。F5/F6 先在仿真验证。E1/E2 仅在观察位采集。独立相机、同步标记、源图像 bag、摆放和视频复核沿用采集手册。
+
+| 任务 | 现场填写与输出 |
+|---|---|
+| E1 | 300 个预定帧行已分配。每帧填写源时间、同一坐标系独立真值/预测和 `xyz_valid`。1 表示 XYZ 可测，0 表示该时点已检查但无效，空白表示待采。命令 `xyz "$B"` 按复摆汇总，并给出等权复摆均值、RMSE 和分点位四分位数。 |
+| E2 | 遮挡标注表已按每轮四件建行，B1 标为主观察对象。真实身份、前中后 ID 和恢复时刻由录像与队列复核。 |
+| E3 | 135 轮及样件已建行。实际抓取、类别和落箱依据视频填写，尝试层统计沿用 `evaluate_experiment.py events`。 |
+| E4 | 16 轮、96 个预期物体行。现场确认 `initial_count`，若实摆与计划有差异，核对并修正物体行。填写起止时刻、终态、返位、干预和独立落箱标签。命令 `e4 "$B"` 导出逐轮 A/B 时间、布局配对结果和缺失数。 |
+| E5 | 在对应已布置的 15 个宽通道、15 个窄通道场景中各跑一对。命令 `pair "$B" P01 /实际路径/request.json` 只调用 MoveIt 规划服务，两种算法共用完整起点、关节目标及验证过指纹的场景。请求若含 `scene_sha256`，启动前要求当前场景匹配。 |
+| E6 | 状态与异常复核表含 30 个 F 用例及 25 个 E4 空场用例。记录输入、实际分支、停稳时刻、恢复措施与视频。反馈 JSONL 的同一 `goal_id` 可关联期望/实际位置、实际速度和控制结果。 |
+
+每对场景的布局照片或布置记录可填入批次中 `E5_场景卡.csv` 的 `layout_ref`。将请求路径填入 `request_json` 后，可直接运行 `pair "$B" P01`。相对路径以批次目录为基准；已有场景指纹可填入 `scene_sha256` 供运行前核对。
+
+E5 的 `request.json` 至少给出 AUBO 顺序的六轴 `start`、`goal`（rad）。起始状态的手指与附着物来自本轮冻结场景。每对单独保存在 `E5/Pxx/`，包括两个实际 ROS 请求、场景快照、计时、原始及统一时间参数化轨迹、复检结果、规划段 CSV 和批次/NSG 元数据。复用既有请求的起终点前先核对布局。冻结规划不调用检测器，视觉权重哈希标识配置；感知来源还需关联原始检测或现场会话。运行 `summary "$B"` 生成 `summary.json`，同时列出双方可用、仅一方可用、双方失败及尚未采集的对；时间和路径差只取双方通过统一复检的对。执行及跟踪列留待实际执行后填写。
+
+### E4 阶段图和 E5 配对图
+
+```bash
+rosrun aubo_thesis_experiments chapter5_experiment.py figures "$B" "$B/补图01"
+# 有两个可用规划结果的 P16 时，可指定它用于末端轨迹叠加
+rosrun aubo_thesis_experiments chapter5_experiment.py figures "$B" "$B/补图02" --tcp-pair P16
+```
+
+每次使用新输出目录。图 5-11 从 `sessions/<轮号>/jsonl` 读取任务清单、事件和 `attempt_id`，按同一尝试的相邻操作边界提取预抓、下降及夹持、抬升、搬运、放置及释放、退离用时。进度从 PREGRASP 开始，领取目标至 PREGRASP 的准备时间另计。阶段箱线和散点按稀疏、近邻分组，每个阶段下方按此顺序给出完整区间的样本量。失败时已经完成的阶段保留，失败所在阶段截至 `attempt_end` 的时长在 `E4_phase_samples.csv` 的 `cutoff_s`，未观测值留空。右面板从批次轮次记录提取 A/B 时长。批次缺少可画数据时只写 CSV 和覆盖情况。
+
+图 5-18 的中右面板只纳入两个候选均通过统一复检的场景，每条线代表一个场景。左面板默认取编号最小的可用对，`--tcp-pair` 可显式选定。完整结果和单方失败见 `E5_planning.csv` 与 `report.json`，源 TCP 坐标来自两条轨迹的 MoveIt 正运动学。图片导出 PNG 与 PDF。
+
+### E5 分段计时与碰撞批大小补充实验
+
+新采集的 S4 在 `result.json` 内保存计时快照，迁移批次后仍可单独汇总。规划段 CSV 的 `planning_s` 是客户端服务耗时，`moveit_planning_s` 是规划器报告值。NSG 的 `bridge_candidate_s`、`bridge_probe_s`、`bridge_dense_s` 分别计候选筛选、稀疏预检、稠密复查，`trajectory_export_s` 计工作进程轨迹导出，`moveit_audit_s` 计后端 MoveIt 复检。单位均为秒。已执行的子阶段包含在对应的总时间里；出现完整搜索重试时，后端快照对应最后返回的工作目录。直接连接、旧记录及 RRTConnect 缺少的细分项留空。`summary` 按宽/窄通道给出已测数量、中位数、四分位数和 P95。
+
+对一个已记录的 S4 窄通道请求，可在本机运行下列离线 CUDA 回放。将 `RECORD` 设为 CSV 的 `nsg_records` 目录。工作进程固定权重、种子、起终点、场景和导出参数；每个批大小预热一次，轮换测量顺序。旧记录需要传 `--max-time` 指定原请求搜索预算。输出含全部成功/失败行、与原控制器轨迹逐值一致的次数、分段中位数和 P95。回放测量工作进程，端到端与完整碰撞复检采用上述 MoveIt 配对入口。
+
+```bash
+NSG="$(rospack find nsg_rrt_minimal)"
+"$NSG/scripts/nsg_rrt_cli.py" bridge-study "$RECORD" "$B/碰撞批量01" --budgets 128 256 512 --repeats 12
+```
+
+sorting 启动参数 `nsg_bridge_dense_state_budget` 当前为 128，可设回 512。该参数控制一批候选的目标采样点数，每个候选两条边的插值分辨率和完整检查保持一致。
+
 ## 对照仓库后的结论
 
 | 论文所需证据 | 原有实现 | 本次补充 | 仍须完成 |
@@ -95,7 +204,7 @@ roslaunch aubo_thesis_experiments run_real_experiment.launch \
   velocity_scaling:=0.10 acceleration_scaling:=0.10
 ```
 
-示例速度用于已有工位验收后的低速试跑。`start_robot`、`start_camera` 和 `start_gripper` 可分别设为 false 以复用对应节点，避免重复启动。记录目录必须是新目录。固定实机入口使用 `/camera`、Inspire 夹爪和 RRT-Connect。若已有经联调的 NSG 服务，可指定 `planning_service:=/thesis_experiment/nsg_plan` 和 `start_trajectory_auditor:=true`；实机运动前核对部署验收。
+示例速度用于已有工位验收后的低速试跑。`start_robot`、`start_camera` 和 `start_gripper` 可分别设为 false 以复用对应节点，避免重复启动。记录目录必须是新目录。固定实机入口使用 `/camera` 和 Inspire 夹爪。普通条件及 S2 选择 RRTConnect，S4 默认选择当前工作空间常驻 GPU 的 Python NSG 后端。若已有经联调的 NSG 服务，可指定 `planning_service:=/thesis_experiment/nsg_plan` 和 `start_trajectory_auditor:=true`；实机运动前核对部署验收。
 
 目前反馈误差按全部反馈采样合并统计，区别于论文按轨迹先统计再平均。默认话题与本仓库控制器一致，可用`~feedback_topic`覆盖；没有反馈就输出空值，不能填零。
 

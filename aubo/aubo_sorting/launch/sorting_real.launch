@@ -22,6 +22,8 @@
   <arg name="nsg_gpu_acceleration" default="true"/>
   <arg name="nsg_time_scale" default="1.0"/>
   <arg name="nsg_compact_trajectory" default="true" doc="Transmit exact quintic segment boundaries"/>
+  <arg name="nsg_bridge_dense_state_budget" default="128" doc="Target states per dense neural-bridge batch; both full edges of one candidate are always checked"/>
+  <arg name="nsg_bridge_candidate_policy" default="original" doc="Neural bridge selection: original, expanded, jerk, rescue, detour, roadmap, quality_roadmap or lazy_roadmap"/>
   <arg name="nsg_dense_record" default="false" doc="Also record the 100 Hz trajectory preview"/>
   <arg name="camera_serial_no" default=""/>
   <arg name="start_camera" default="true"/>
@@ -41,6 +43,8 @@
   <arg name="yolo_config" default="$(find aubo_perception)/config/ultralytics_yolo.yaml"/>
   <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
   <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
+  <arg name="yolo11n_model_path" default=""/>
+  <arg name="initial_detection_model" default="gc_yolo"/>
   <arg name="yolo_engine" default="" doc="TensorRT engine path for YOLO; empty selects PyTorch"/>
   <arg name="yolo_gpu_device" default="0" doc="CUDA device index for TensorRT"/>
   <!-- The supplied real calibration names camera_color_optical_frame. -->
@@ -85,6 +89,8 @@
       <env name="NSG_GPU_ACCELERATION" value="$(arg nsg_gpu_acceleration)"/>
       <param name="scene_sampling_seed" value="42"/>
       <param name="binary_cloud_record" value="true"/>
+      <param name="bridge_dense_state_budget" type="int" value="$(arg nsg_bridge_dense_state_budget)"/>
+      <param name="bridge_candidate_policy" type="str" value="$(arg nsg_bridge_candidate_policy)"/>
       <param name="neural_bridge" value="$(arg nsg_gpu_acceleration)"/>
       <param name="velocity_scale" value="1.0"/>
       <param name="acceleration_scale" value="1.0"/>
@@ -136,6 +142,8 @@
     <arg name="yolo_config" value="$(arg yolo_config)"/>
     <arg name="python" value="$(arg python)"/>
     <arg name="model_path" value="$(arg model_path)"/>
+    <arg name="yolo11n_model_path" value="$(arg yolo11n_model_path)"/>
+    <arg name="initial_detection_model" value="$(arg initial_detection_model)"/>
     <arg name="yolo_engine" value="$(arg yolo_engine)"/>
     <arg name="yolo_gpu_device" value="$(arg yolo_gpu_device)"/>
     <arg name="height_mode" value="$(arg height_mode)"/>

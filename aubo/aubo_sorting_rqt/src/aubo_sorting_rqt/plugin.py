@@ -80,7 +80,7 @@ class SortingPlugin(Plugin):
         if path:
             try:
                 with open(path, 'w') as stream:
-                    keys = [key for key, *_ in PARAMETERS] + list(PLANNER_PARAMETERS)
+                    keys = [key for key, *_ in PARAMETERS] + list(PLANNER_PARAMETERS) + ['detection_model']
                     yaml.safe_dump({key: config[key] for key in keys if key in config}, stream, allow_unicode=True)
                 self._widget.log('已导出服务器实际参数：'+path)
             except OSError as error:

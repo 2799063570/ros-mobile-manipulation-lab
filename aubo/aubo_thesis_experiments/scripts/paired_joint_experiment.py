@@ -156,6 +156,21 @@ def pin_endpoints(trajectory, start, goal):
     return path
 
 
+def native_timed_path(trajectory):
+    path = copy.deepcopy(trajectory)
+    points = path.joint_trajectory.points
+    for endpoint_point in (points[0], points[-1]):
+        for field in (endpoint_point.velocities, endpoint_point.accelerations):
+            if len(field) != len(JOINTS) or any(not math.isfinite(v) or abs(v) > 1e-8 for v in field):
+                raise ValueError('native NSG trajectory must begin and end at rest')
+    # Preserve the backend's certified quintic segments and allow a short
+    # controller start transition from measured feedback after manual reset.
+    lead = max(rospy.Duration(0), rospy.Duration(.2) - points[0].time_from_start)
+    for point in points:
+        point.time_from_start += lead
+    return path
+
+
 def path_csv(path, trajectory):
     joints = trajectory.joint_trajectory
     positions = [ordered(joints.joint_names, point.positions) for point in joints.points]
@@ -181,6 +196,9 @@ def plan(args):
     if not math.isfinite(args.planning_time) or args.planning_time <= 0:
         raise ValueError('planning time must be positive and finite')
     frozen = snapshot()
+    if args.obstacles:
+        from aubo_thesis_experiments.box_scene import verify_boxes
+        verify_boxes(frozen.scene.world.collision_objects, read_json(args.obstacles), frozen.frame_id)
     request = MotionPlanRequest(group_name='aubo_i5', num_planning_attempts=1,
                                 allowed_planning_time=args.planning_time,
                                 max_velocity_scaling_factor=args.velocity,
@@ -199,18 +217,23 @@ def plan(args):
         'frame': frozen.frame_id, 'use_sim_time': rospy.get_param('/use_sim_time', False),
         'robot_config': robot_config(),
         'planning_config': rospy.get_param('/paired_planning'),
+        'nsg_backend': 'native_moveit' if args.native_nsg else 'compute_neural_path',
+        'nsg_native_config': rospy.get_param('/nsg_moveit_backend', None) if args.native_nsg else None,
         'nsg_metadata': rospy.get_param('/compute_neural_path/metadata', None),
         'endpoint_tolerance_rad': ENDPOINT_TOLERANCE_RAD, 'reset_tolerance_rad': RESET_TOLERANCE_RAD,
     })
     save_json(args.output / 'scene.json', to_dict(frozen.scene))
     save_json(args.output / 'obstacles.json', list(frozen.obs_flattened))
+    if args.obstacles:
+        save_json(args.output / 'experiment_boxes.json', read_json(args.obstacles))
     statuses = {}
     for method in order:
         output = args.output / method
         output.mkdir()
         specific = copy.deepcopy(request)
         specific.planner_id = {'nsg': 'NSG-RRT-Connect', 'rrt_connect': 'RRTConnect'}[method]
-        name = {'nsg': 'nsg_on_scene', 'rrt_connect': 'rrt_on_scene'}[method]
+        name = {'nsg': 'nsg_native_on_scene' if args.native_nsg else 'nsg_on_scene',
+                'rrt_connect': 'rrt_on_scene'}[method]
         status = {'ready': False}
         try:
             planner = service(name, PlanOnScene)
@@ -223,15 +246,21 @@ def plan(args):
                 raise RuntimeError(f'planner returned MoveIt error {response.error_code.val}')
             check_endpoints(response.trajectory, start, goal)
             status['planned_joint_length_rad'] = path_csv(output / 'planned_waypoints.csv', response.trajectory)
-            exact_path = pin_endpoints(response.trajectory, start, goal)
+            native_timing = method == 'nsg' and args.native_nsg
+            candidate = (native_timed_path(response.trajectory) if native_timing
+                         else pin_endpoints(response.trajectory, start, goal))
+            status['timing_policy'] = 'native_nsg' if native_timing else 'moveit_adapters'
             retime = service('retime_on_scene', RetimeOnScene)
             begin = time.monotonic()
-            retimed = retime(request, frozen.scene, exact_path, False)
+            retimed = retime(request, frozen.scene, candidate, native_timing)
+            if native_timing:
+                retimed.trajectory = candidate
             status['timing_and_audit_wall_s'] = time.monotonic() - begin
             save_json(output / 'timing.json', to_dict(retimed))
             if not retimed.success:
                 raise RuntimeError(retimed.reason)
-            check_endpoints(retimed.trajectory, start, goal, tolerance=0.0)
+            tolerance = ENDPOINT_TOLERANCE_RAD if native_timing else 0.0
+            check_endpoints(retimed.trajectory, start, goal, tolerance=tolerance)
             payload = controller_payload(to_dict(retimed.trajectory.joint_trajectory))
             if payload[0][0] < 0 or any(a[0] >= b[0] for a, b in zip(payload, payload[1:])):
                 raise RuntimeError('invalid controller waypoint times')
@@ -284,13 +313,17 @@ def execute(args):
     if rospy.get_param('/use_sim_time', False):
         raise RuntimeError('the real-workcell execution entry requires wall-clock ROS time')
     pair = read_json(args.pair / 'pair.json')
-    if pair['use_sim_time'] or not all(read_json(args.pair / 'planning_status.json').get(method) for method in METHODS):
-        raise RuntimeError('both real-workcell candidates must pass paired planning and timing')
+    ready = read_json(args.pair / 'planning_status.json')
+    required = (args.method,) if args.allow_unpaired else METHODS
+    if pair['use_sim_time'] or not all(ready.get(method) for method in required):
+        raise RuntimeError('the requested real-workcell candidates must pass planning and timing')
     if robot_config() != pair['robot_config']:
         raise RuntimeError('robot model or dynamics limits changed since paired planning')
     timed = read_json(args.pair / args.method / 'timing.json')
     trajectory = ros_message(RobotTrajectory, timed['trajectory'])
-    check_endpoints(trajectory, pair['start_rad'], pair['goal_rad'], tolerance=0.0)
+    native_timing = args.method == 'nsg' and pair.get('nsg_backend') == 'native_moveit'
+    tolerance = ENDPOINT_TOLERANCE_RAD if native_timing else 0.0
+    check_endpoints(trajectory, pair['start_rad'], pair['goal_rad'], tolerance=tolerance)
     planned_scene = read_json(args.pair / 'scene.json')
     request = ros_message(MotionPlanRequest, pair['request'])
     output = args.pair / args.method / 'executions' / args.run_id
@@ -386,6 +419,8 @@ def main():
     plan_parser.add_argument('--acceleration', type=float, required=True)
     plan_parser.add_argument('--planning-time', type=float, default=5)
     plan_parser.add_argument('--first', choices=METHODS, default=METHODS[0])
+    plan_parser.add_argument('--native-nsg', action='store_true')
+    plan_parser.add_argument('--obstacles', type=Path, help='Expected experiment boxes from the workbench')
     execute_parser = commands.add_parser('execute', help='request real motion for one saved candidate')
     execute_parser.add_argument('pair', type=Path)
     execute_parser.add_argument('method', choices=METHODS)
@@ -393,6 +428,7 @@ def main():
     execute_parser.add_argument('--joint-states', default='/joint_states')
     execute_parser.add_argument('--controller', default=CONTROLLER)
     execute_parser.add_argument('--execute-action', default='/execute_trajectory')
+    execute_parser.add_argument('--allow-unpaired', action='store_true', help='Execute a ready path if the other planner failed')
     args = parser.parse_args(rospy.myargv()[1:])
     if args.command == 'execute' and (not args.run_id or args.run_id in ('.', '..') or
                                       Path(args.run_id).name != args.run_id or '\\' in args.run_id):

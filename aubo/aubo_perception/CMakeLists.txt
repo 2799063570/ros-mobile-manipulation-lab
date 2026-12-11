@@ -24,7 +24,8 @@ add_message_files(FILES
   YoloDetection.msg
   YoloDetectionArray.msg
 )
-generate_messages(DEPENDENCIES geometry_msgs std_msgs)
+add_service_files(FILES CompareDetections.srv SetDetectionModel.srv)
+generate_messages(DEPENDENCIES geometry_msgs sensor_msgs std_msgs)
 
 catkin_package(
   CATKIN_DEPENDS cv_bridge geometry_msgs message_filters message_runtime roscpp rospy sensor_msgs std_msgs std_srvs tf tf2_ros tf2_sensor_msgs

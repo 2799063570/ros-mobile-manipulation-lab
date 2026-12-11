@@ -27,7 +27,18 @@
   <exec_depend>genpy</exec_depend>
   <build_depend>message_generation</build_depend>
   <exec_depend>message_runtime</exec_depend>
+  <exec_depend>python3-matplotlib</exec_depend>
   <exec_depend>rosbag</exec_depend>
+  <exec_depend>rospkg</exec_depend>
+  <exec_depend>roslib</exec_depend>
+  <exec_depend>nsg_rrt_minimal</exec_depend>
   <exec_depend>aubo_sorting</exec_depend>
+  <exec_depend>aubo_sorting_rqt</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>python_qt_binding</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>shape_msgs</exec_depend>
+  <exec_depend>tf</exec_depend>
   <test_depend>python3-nose</test_depend>
 </package>

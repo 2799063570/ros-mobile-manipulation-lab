@@ -165,6 +165,8 @@ private:
   bool continuousSortingOperation();
   void targetWorker();
   void resetInstanceQueue();
+  void resetInstanceQueueLocked();
+  bool switchDetectionModel(const std::string& model);
   // The caller holds queue_mutex_ while resetting or reading the observation window.
   void resetEmptyObservation(const char* reason);
   EmptyObservation emptyObservation(const ros::WallTime& now) const;
@@ -227,6 +229,8 @@ private:
   double trajectory_audit_step_{0.02};
   std::string experiment_run_id_, experiment_condition_, experiment_scene_id_;
   std::string planning_pipeline_, planner_id_, planning_service_;
+  std::string detection_model_;
+  ros::Time detection_model_epoch_;
   std::atomic<std::uint64_t> experiment_sequence_{0};
   ros::Publisher state_publisher_;
   ros::Publisher progress_publisher_;

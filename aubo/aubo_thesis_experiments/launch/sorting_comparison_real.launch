@@ -1,0 +1,21 @@
+<launch>
+  <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
+  <arg name="yolo11n_model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/yolo11n-obb.pt"/>
+  <arg name="initial_detection_model" default="gc_yolo"/>
+  <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
+  <arg name="robot_ip" default="192.168.1.2"/>
+  <arg name="start_robot" default="true"/>
+  <arg name="start_nsg_backend" default="$(arg start_robot)"/>
+  <arg name="start_camera" default="true"/>
+  <arg name="start_gripper" default="true"/>
+  <arg name="start_perception" default="true"/>
+  <arg name="start_task" default="true"/>
+  <arg name="rviz" default="true"/>
+  <arg name="rqt" default="true"/>
+  <arg name="nsg_device" default="cuda"/>
+  <arg name="velocity_scaling" default="0.10"/>
+  <arg name="acceleration_scaling" default="0.10"/>
+  <include file="$(find aubo_sorting)/launch/scenarios/eye_to_hand_can_sorting_real.launch" pass_all_args="true">
+    <arg name="use_nsg" value="true"/>
+  </include>
+</launch>

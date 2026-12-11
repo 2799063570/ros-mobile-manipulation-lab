@@ -212,6 +212,9 @@ namespace aubo_sorting_core
     private_nh_.param<std::string>("planner_id", planner_id_, "");
     private_nh_.param<std::string>("planning_pipeline", planning_pipeline_, "");
     private_nh_.param<std::string>("planning_service", planning_service_, "");
+    private_nh_.param<std::string>("detection_model", detection_model_, "");
+    if (!continuous_sorting_)
+      detection_model_.clear();
     private_nh_.param("experiment_enabled", experiment_enabled_, false);
     private_nh_.param("revalidate_trajectories", revalidate_trajectories_, false);
     private_nh_.param("trajectory_audit_step", trajectory_audit_step_, 0.02);

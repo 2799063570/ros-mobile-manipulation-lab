@@ -55,6 +55,11 @@ void SortingTask::writeEmptyObservation(std::ostream& out, const EmptyObservatio
 void SortingTask::resetInstanceQueue()
 {
   std::lock_guard<std::mutex> lock(queue_mutex_);
+  resetInstanceQueueLocked();
+}
+
+void SortingTask::resetInstanceQueueLocked()
+{
   instance_queue_.clear();
   pending_detection_.reset();
   queue_epoch_ = ros::Time::now();

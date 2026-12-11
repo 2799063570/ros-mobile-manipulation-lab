@@ -38,6 +38,8 @@
   <arg name="perception_config" default="$(find aubo_perception)/config/grasp_pipeline.yaml"/>
   <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
   <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
+  <arg name="yolo11n_model_path" default=""/>
+  <arg name="initial_detection_model" default="gc_yolo"/>
   <arg name="yolo_engine" default="" doc="TensorRT engine path for YOLO; empty selects PyTorch"/>
   <arg name="yolo_gpu_device" default="0" doc="CUDA device index for TensorRT"/>
   <include if="$(arg start_perception)" file="$(find aubo_perception)/launch/grasp_perception.launch">
@@ -52,6 +54,8 @@
     <arg name="config" value="$(arg perception_config)"/>
     <arg name="python" value="$(arg python)"/>
     <arg name="model_path" value="$(arg model_path)"/>
+    <arg name="yolo11n_model_path" value="$(arg yolo11n_model_path)"/>
+    <arg name="initial_detection_model" value="$(arg initial_detection_model)"/>
     <arg name="yolo_engine" value="$(arg yolo_engine)"/>
     <arg name="yolo_gpu_device" value="$(arg yolo_gpu_device)"/>
     <arg name="annotated_image_topic" value="$(arg debug_image_topic)"/>
@@ -70,6 +74,7 @@
     <param name="use_grasp_attachment" value="$(arg use_grasp_attachment)"/><!-- 是否使用抓取插件 -->
     <param name="gripper_backend" value="$(arg gripper_backend)"/>
     <param name="planner_id" value="$(arg planner_id)"/>
+    <param name="detection_model" value="$(eval arg('initial_detection_model') if arg('start_perception') and arg('detector') == 'yolo' and not arg('yolo_engine') and arg('yolo11n_model_path') else '')"/>
     <param name="planning_service" value="$(arg planning_service)"/>
     <param name="experiment_enabled" value="$(arg experiment_enabled)"/>
     <param name="experiment_run_id" value="$(arg experiment_run_id)"/>

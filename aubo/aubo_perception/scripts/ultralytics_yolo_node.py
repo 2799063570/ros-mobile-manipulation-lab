@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
 import threading
@@ -14,56 +16,10 @@ import numpy as np
 import rospy
 from sensor_msgs.msg import Image
 
+from aubo_perception.image_codec import bgr_to_image_message, image_message_to_bgr
 from aubo_perception.msg import YoloDetection, YoloDetectionArray
-
-
-def image_message_to_bgr(message: Image) -> np.ndarray:
-    """直接解码常见 8 位图像，避免 ROS 与 Conda 的 OpenCV ABI 冲突。"""
-    if message.width <= 0 or message.height <= 0:
-        raise ValueError("image width and height must be positive")
-    encoding = message.encoding.lower()
-    channel_counts = {
-        "bgr8": 3,
-        "rgb8": 3,
-        "bgra8": 4,
-        "rgba8": 4,
-        "mono8": 1,
-        "8uc1": 1,
-        "8uc3": 3,
-        "8uc4": 4,
-    }
-    if encoding not in channel_counts:
-        raise ValueError("unsupported image encoding: {}".format(message.encoding))
-    channels = channel_counts[encoding]
-    packed_width = message.width * channels
-    if message.step < packed_width:
-        raise ValueError("image step is smaller than its packed row width")
-
-    flat = np.frombuffer(message.data, dtype=np.uint8)
-    required = message.height * message.step
-    if flat.size < required:
-        raise ValueError("image data is shorter than height * step")
-    # step 包含每行的对齐填充；先按步长分行，再剔除填充字节。
-    rows = flat[:required].reshape(message.height, message.step)
-    image = rows[:, :packed_width].reshape(message.height, message.width, channels)
-    if channels == 1:
-        image = np.repeat(image, 3, axis=2)
-    elif encoding in ("rgb8", "rgba8"):
-        image = image[:, :, (2, 1, 0)]
-    elif channels == 4:
-        image = image[:, :, :3]
-    return np.ascontiguousarray(image)
-
-
-def bgr_to_image_message(image: np.ndarray, source: Image) -> Image:
-    output = Image()
-    output.header = source.header
-    output.height, output.width = image.shape[:2]
-    output.encoding = "bgr8"
-    output.is_bigendian = 0
-    output.step = output.width * 3
-    output.data = np.ascontiguousarray(image, dtype=np.uint8).tobytes()
-    return output
+from aubo_perception.srv import (CompareDetections, CompareDetectionsResponse,
+                                 SetDetectionModel, SetDetectionModelResponse)
 
 
 class UltralyticsYoloNode:
@@ -77,9 +33,10 @@ class UltralyticsYoloNode:
             rospy.get_param("~model_path", str(self.project_path / "weights/GC-yolo.pt"))
         ).expanduser().resolve()
         self.input_mode = rospy.get_param("~input_mode", "topic")
-        if self.input_mode not in ("topic", "image"):
-            raise ValueError("input_mode must be topic or image")
+        if self.input_mode not in ("topic", "image", "compare"):
+            raise ValueError("input_mode must be topic, image or compare")
         self.confidence = float(rospy.get_param("~confidence", 0.25))
+        self.display_confidence = float(rospy.get_param("~display_confidence", max(.25, self.confidence)))
         self.iou = float(rospy.get_param("~iou", 0.70))
         self.image_size = int(rospy.get_param("~image_size", 640))
         self.rect = bool(rospy.get_param("~rect", True))
@@ -102,8 +59,30 @@ class UltralyticsYoloNode:
         os.environ.setdefault("YOLO_CONFIG_DIR", "/tmp/ultralytics_ros")    # 设置YOLO的环境
         from ultralytics import YOLO
 
-        rospy.loginfo("Loading YOLO model %s on %s", self.model_path, self.device)
-        self.model = YOLO(str(self.model_path))
+        self.load_model = YOLO
+        baseline = rospy.get_param("~yolo11n_model_path", "")
+        self.paths = {"gc_yolo": self.model_path}
+        if baseline:
+            self.paths["yolo11n"] = Path(baseline).expanduser().resolve(strict=True)
+            if not self.paths["yolo11n"].is_file() or self.paths["yolo11n"] == self.model_path:
+                raise ValueError("YOLO11n requires a separate weight file")
+        self.active_model = rospy.get_param("~initial_detection_model", "gc_yolo")
+        self.models = {}
+        self.warmed = set()
+        self.compare_count = 0
+        self.switch_stamp = rospy.Time(0)
+        if self.input_mode == "compare":
+            if not baseline:
+                raise ValueError("compare mode requires both weight files")
+            if not 0 <= self.confidence <= self.display_confidence <= 1:
+                raise ValueError("compare confidence must satisfy 0 <= confidence <= display_confidence <= 1")
+            self.metadata = {name: {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                             for name, path in self.paths.items()}
+            for name in self.paths:
+                self.get_model(name)
+            self.compare_service = rospy.Service("~compare", CompareDetections, self.compare)
+            return
+        self.model = self.get_model(self.active_model)
 
         detections_topic = rospy.get_param("~detections_topic", "/yolo/detections")
         annotated_topic = rospy.get_param("~annotated_image_topic", "/yolo/annotated_image")
@@ -113,6 +92,8 @@ class UltralyticsYoloNode:
         )
         self.annotated_publisher = rospy.Publisher(annotated_topic, Image, queue_size=1, latch=self.input_mode == "image")
         if self.input_mode == "topic":
+            if baseline:
+                self.select_service = rospy.Service("~select_model", SetDetectionModel, self.select_model)
             self.image_subscriber = rospy.Subscriber(
                 image_topic, Image, self.image_callback, queue_size=1, buff_size=2**24)
         else:
@@ -126,6 +107,67 @@ class UltralyticsYoloNode:
             source.header.frame_id = rospy.get_param("~image_frame", "offline_image")
             self.image_callback(bgr_to_image_message(image, source))
         rospy.loginfo("Ultralytics YOLO input=%s -> %s", self.input_mode, detections_topic)
+
+    def get_model(self, name):
+        if name not in self.paths:
+            raise ValueError("Unknown detection model: {}".format(name))
+        if name not in self.models:
+            rospy.loginfo("Loading YOLO model %s on %s", self.paths[name], self.device)
+            self.models[name] = self.load_model(str(self.paths[name]))
+        return self.models[name]
+
+    def predict(self, model, image):
+        return model.predict(
+            source=image, conf=self.confidence, iou=self.iou, imgsz=self.image_size,
+            rect=self.rect, device=self.device, max_det=self.max_detections, verbose=False,
+        )[0]
+
+    def select_model(self, request):
+        try:
+            with self.inference_lock:
+                if request.model != self.active_model:
+                    self.model = self.get_model(request.model)
+                    self.switch_stamp = rospy.Time.now()
+                    self.active_model = request.model
+            return SetDetectionModelResponse(True, self.active_model)
+        except Exception as error:
+            return SetDetectionModelResponse(False, str(error))
+
+    def compare(self, request):
+        try:
+            image = image_message_to_bgr(request.image)
+            response = CompareDetectionsResponse(success=True)
+            with self.inference_lock:
+                order = list(self.paths)
+                if self.compare_count % 2:
+                    order.reverse()
+                self.compare_count += 1
+                timings = {}
+                for name in order:
+                    model = self.get_model(name)
+                    shape = (name, image.shape)
+                    if shape not in self.warmed:
+                        self.predict(model, image)
+                        self.warmed.add(shape)
+                    begin = time.monotonic()
+                    result = self.predict(model, image)
+                    timings[name] = (time.monotonic() - begin) * 1000
+                    output = YoloDetectionArray(header=request.image.header)
+                    self._append_detections(output, result)
+                    setattr(response, name, output)
+                    boxes = result.obb if result.obb is not None else result.boxes
+                    visible = result[boxes.conf >= self.display_confidence] if boxes is not None else result
+                    setattr(response, name + "_image", bgr_to_image_message(visible.plot(), request.image))
+            response.metadata_json = json.dumps({
+                "models": self.metadata, "order": order, "inference_ms": timings,
+                "display_confidence": self.display_confidence,
+                "settings": {"confidence": self.confidence, "nms_iou": self.iou,
+                             "image_size": self.image_size, "rect": self.rect,
+                             "device": self.device, "max_detections": self.max_detections},
+            }, allow_nan=False)
+            return response
+        except Exception as error:
+            return CompareDetectionsResponse(success=False, message=str(error))
 
     @staticmethod
     def _name(result, class_id: int) -> str:
@@ -179,17 +221,10 @@ class UltralyticsYoloNode:
         self.last_inference_time = now
         processing_started = time.monotonic()
         try:
+            if not self.switch_stamp.is_zero() and message.header.stamp <= self.switch_stamp:
+                return
             image = image_message_to_bgr(message)
-            result = self.model.predict(
-                source=image,
-                conf=self.confidence,
-                iou=self.iou,
-                imgsz=self.image_size,
-                rect=self.rect,
-                device=self.device,
-                max_det=self.max_detections,
-                verbose=False,
-            )[0]
+            result = self.predict(self.model, image)
             output = YoloDetectionArray()
             # 保留采集时间，几何节点依此查找深度缓存，不能改成推理完成时间。
             output.header = message.header

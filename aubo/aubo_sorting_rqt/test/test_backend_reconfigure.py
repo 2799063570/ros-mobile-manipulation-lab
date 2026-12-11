@@ -29,7 +29,7 @@ namespace moveit_msgs {
 struct PlannerInterfaceDescription {std::string pipeline_id; std::vector<std::string> planner_ids;};
 }
 struct SortingTaskConfig {
-  std::string planning_pipeline, planner_id;
+  std::string planning_pipeline, planner_id, detection_model;
   double detection_timeout{15}, grasp_offset_x{0}, grasp_offset_y{0};
   double stacked_grasp_offset_z{0},stacked_support_min_height{.02};
   double velocity_scaling{.1}, acceleration_scaling{.1}, queue_max_age{3};
@@ -57,6 +57,15 @@ struct FakeArm {
 class SortingTask {
 public:
   std::string planning_pipeline_, planner_id_, planning_service_, group_name_{"aubo_i5"};
+  std::string detection_model_{"gc_yolo"};
+  int model_switches{0};
+  bool switchDetectionModel(const std::string& value) {
+    if (value != "yolo11n" && value != "gc_yolo") return false;
+    ++model_switches;
+    detection_model_=value;
+    instance_queue_.clear();
+    return true;
+  }
   std::mutex operation_mutex_, queue_mutex_;
   std::atomic<bool> busy_{false};
   double detection_timeout_{15}, grasp_offset_x_{0}, grasp_offset_y_{0};
@@ -77,7 +86,7 @@ int main() {
   Queue::Sample sample; sample.category="can"; sample.x=.2; sample.payload=1;
   for (int i=0;i<5;++i) task.instance_queue_.update({sample},1.+i*.1);
   assert(task.instance_queue_.tracks().begin()->second.status == Queue::Status::READY);
-  SortingTaskConfig config; config.velocity_scaling=.2;
+  SortingTaskConfig config; config.velocity_scaling=.2; config.detection_model="gc_yolo";
   config.target_cache_min_observations=8; config.queue_max_age=5.;
   task.reconfigureCallback(config,0);
   assert(task.velocity_scaling_==.2 && task.instance_queue_.min_observations==8);
@@ -158,6 +167,18 @@ int main() {
   config.planning_pipeline="nsg";config.planner_id="";
   task.reconfigureCallback(config,0);
   assert(task.arm_->pipeline=="nsg" && task.arm_->planner.empty());
+  config.detection_model="yolo11n";
+  task.busy_=true;
+  task.reconfigureCallback(config,0);
+  assert(config.detection_model=="gc_yolo" && task.model_switches==0);
+  task.busy_=false;
+  config.detection_model="unknown";
+  task.reconfigureCallback(config,0);
+  assert(config.detection_model=="gc_yolo" && task.model_switches==0);
+  config.detection_model="yolo11n";
+  task.reconfigureCallback(config,0);
+  assert(config.detection_model=="yolo11n" && task.model_switches==1);
+  assert(task.instance_queue_.tracks().empty());
 }
 '''
         with tempfile.TemporaryDirectory(prefix='sorting_reconfigure_') as folder:

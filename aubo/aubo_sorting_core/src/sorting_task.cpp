@@ -1,5 +1,6 @@
 #include <aubo_sorting_core/sorting_task.hpp>
 #include <aubo_sorting_core/ExperimentAudit.h>
+#include <aubo_perception/SetDetectionModel.h>
 
 // Generic category-sorting task; the executable and ROS node retain their historical names.
 #include "task_utils.hpp"
@@ -455,6 +456,7 @@ void SortingTask::setupDynamicReconfigure()
   // Seed the server with the YAML values already loaded by loadParameters().
   private_nh_.setParam("planning_pipeline", planning_pipeline_);
   private_nh_.setParam("planner_id", planner_id_);
+  private_nh_.setParam("detection_model", detection_model_);
   private_nh_.setParam("detection_timeout", detection_timeout_);
   private_nh_.setParam("detection_samples", detection_samples_);
   private_nh_.setParam("grasp_offset_x", grasp_offset_x_);
@@ -474,12 +476,34 @@ void SortingTask::setupDynamicReconfigure()
   reconfigure_server_->setCallback(callback);
 }
 
+bool SortingTask::switchDetectionModel(const std::string& model)
+{
+  if (detection_model_.empty() || (model != "gc_yolo" && model != "yolo11n"))
+    return false;
+  auto client = nh_.serviceClient<aubo_perception::SetDetectionModel>("/ultralytics_yolo/select_model");
+  aubo_perception::SetDetectionModel selection;
+  selection.request.model = model;
+  if (!client.call(selection) || !selection.response.success)
+  {
+    ROS_WARN_STREAM("Detector switch failed: " << selection.response.message);
+    return false;
+  }
+  detection_model_ = model;
+  resetInstanceQueueLocked();
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  detection_model_epoch_ = ros::Time::now();
+  detections_.reset();
+  detections_wall_time_ = ros::WallTime();
+  return true;
+}
+
 void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
 {
   // startOperation() uses this mutex when claiming the only motion worker.
   std::lock_guard<std::mutex> lock(operation_mutex_);
   std::lock_guard<std::mutex> queue_lock(queue_mutex_);
   const bool planner_changed = config.planning_pipeline != planning_pipeline_ || config.planner_id != planner_id_;
+  const bool detector_changed = config.detection_model != detection_model_;
   bool planner_valid = true;
   if (planner_changed && !busy_.load())
   {
@@ -517,7 +541,7 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
       config.target_cache_min_observations == target_cache_min_observations_ &&
       config.queue_max_age == instance_queue_.max_age &&
       config.queue_merge_distance==instance_queue_.merge_distance && config.queue_merge_overlap==instance_queue_.merge_overlap &&
-      config.minimum_gripper_height==minimum_gripper_height_ && !planner_changed;
+      config.minimum_gripper_height==minimum_gripper_height_ && !planner_changed && !detector_changed;
   const bool finite = std::isfinite(config.detection_timeout) && std::isfinite(config.grasp_offset_x) &&
       std::isfinite(config.grasp_offset_y) && std::isfinite(config.velocity_scaling) &&
       std::isfinite(config.acceleration_scaling) && std::isfinite(config.queue_max_age) &&
@@ -531,10 +555,12 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
       config.queue_max_age > instance_queue_.retention || config.queue_max_age > queue_reserved_max_age_ ||
       config.queue_merge_distance>instance_queue_.match_distance || config.queue_merge_distance<=0 ||
       config.queue_merge_overlap<=0 || config.queue_merge_overlap>1 || config.minimum_gripper_height<0 ||
-      config.minimum_gripper_height>=std::min({pregrasp_height_,lift_min_height_,preplace_height_}))
+      config.minimum_gripper_height>=std::min({pregrasp_height_,lift_min_height_,preplace_height_}) ||
+      (detector_changed && !switchDetectionModel(config.detection_model)))
   {
     config.planning_pipeline = planning_pipeline_;
     config.planner_id = planner_id_;
+    config.detection_model = detection_model_;
     config.detection_timeout = detection_timeout_;
     config.detection_samples = detection_samples_;
     config.grasp_offset_x = grasp_offset_x_;
@@ -549,7 +575,7 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
     config.queue_merge_overlap=instance_queue_.merge_overlap;
     config.minimum_gripper_height=minimum_gripper_height_;
     if (!unchanged)
-      ROS_WARN_THROTTLE(2.0, "Sorting parameters rejected: task busy, unavailable planner/external planning service, or invalid height/timeout/queue bounds");
+      ROS_WARN_THROTTLE(2.0, "Sorting parameters rejected: task busy, algorithm unavailable, or invalid task parameters");
     return;
   }
   detection_timeout_ = config.detection_timeout;

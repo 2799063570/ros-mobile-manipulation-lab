@@ -44,6 +44,10 @@ public:
   double stacked_grasp_offset_z_{.01},stacked_support_min_height_{.02};
   std::string height_mode_{"depth"};bool allow_stacked_objects_{true};
   bool queue_target_occluded_{false};
+  bool experiment_enabled_{false};
+  struct {bool isZero()const{return true;} double toSec()const{return 0.;}} queue_last_stamp_;
+  int emptyObservation(const ros::WallTime&) const {return 0;}
+  void writeEmptyObservation(std::ostream&, int) const {}
   ObjectQueue instance_queue_;
   struct {void publish(const std_msgs::String& message){std::cout<<message.data;}} target_cache_publisher_;
   void publishInstanceQueue();
