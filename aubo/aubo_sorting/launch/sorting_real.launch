@@ -64,7 +64,10 @@
   <arg name="auto_start" default="false"/>
   <arg name="velocity_scaling" default="0.60"/>
   <arg name="acceleration_scaling" default="0.40"/>
-  <!-- Forward hardware capture through the real sorting scenario wrappers. -->
+  <!-- Forward hardware feedback timeout and capture through sorting scenario wrappers. -->
+  <arg name="feedback_timeout" default="0.2"/>
+  <arg name="adaptive_jtc_queue" default="false"/>
+  <arg name="trajectory_jerk_limit" default=""/>
   <arg name="record_motion" default="false"/>
   <arg name="motion_bag_prefix" default="$(env HOME)/aubo_motion"/>
   <arg name="motion_trace_capacity" default="120000"/>
@@ -77,6 +80,9 @@
     <arg name="rviz_config" value="$(arg rviz_config)"/>
     <arg name="robot_xacro" value="$(arg robot_xacro)"/>
     <arg name="robot_srdf" value="$(arg robot_srdf)"/>
+    <arg name="feedback_timeout" value="$(arg feedback_timeout)"/>
+    <arg name="adaptive_jtc_queue" value="$(arg adaptive_jtc_queue)"/>
+    <arg name="trajectory_jerk_limit" value="$(arg trajectory_jerk_limit)"/>
     <arg name="record_motion" value="$(arg record_motion)"/>
     <arg name="motion_bag_prefix" value="$(arg motion_bag_prefix)"/>
     <arg name="motion_trace_capacity" value="$(arg motion_trace_capacity)"/>

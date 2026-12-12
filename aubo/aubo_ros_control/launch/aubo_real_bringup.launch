@@ -6,6 +6,7 @@
   <arg name="rviz_config" default="$(find aubo_moveit_config)/launch/moveit.rviz"/>
   <arg name="robot_xacro" default="aubo_i5_with_camera.xacro"/>
   <arg name="robot_srdf" default="aubo_i5_with_camera.srdf"/>
+  <arg name="trajectory_jerk_limit" default=""/>
   <arg name="use_sensor_manager" default="false"/>
   <arg name="pipeline" default="ompl"/>
   <arg name="publish_camera_stand" default="false"/>
@@ -21,6 +22,7 @@
   <arg name="record_motion" default="false"/>
   <!-- Bound stale feedback and queued command latency; faults require restart. -->
   <arg name="feedback_timeout" default="0.2"/>
+  <arg name="adaptive_jtc_queue" default="false"/>
   <arg name="max_command_queue_duration" default="1.0"/>
   <arg name="motion_bag_prefix" default="$(env HOME)/aubo_motion"/>
   <!-- Bounded in-memory command/RPC trace; written only on orderly shutdown. -->
@@ -48,6 +50,7 @@
     <arg name="trajectory_preload_points" value="$(arg trajectory_preload_points)"/>
     <arg name="use_realtime_feedback" value="$(arg use_realtime_feedback)"/>
     <arg name="feedback_timeout" value="$(arg feedback_timeout)"/>
+    <arg name="adaptive_jtc_queue" value="$(arg adaptive_jtc_queue)"/>
     <arg name="max_command_queue_duration" value="$(arg max_command_queue_duration)"/>
     <arg name="motion_trace_prefix" value="$(eval arg('motion_trace_prefix') if arg('record_motion') else '')"/>
     <arg name="motion_trace_capacity" value="$(arg motion_trace_capacity)"/>
@@ -74,6 +77,7 @@
     <arg name="robot_xacro" value="$(arg robot_xacro)"/>
     <arg name="robot_srdf" value="$(arg robot_srdf)"/>
     <arg name="use_sensor_manager" value="$(arg use_sensor_manager)"/>
+    <arg name="trajectory_jerk_limit" value="$(arg trajectory_jerk_limit)"/>
   </include>
 
   <!-- Record both commanded trajectory and hardware/controller feedback so startup

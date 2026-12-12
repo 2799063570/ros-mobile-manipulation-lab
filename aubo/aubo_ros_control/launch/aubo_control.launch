@@ -21,6 +21,7 @@
   <arg name="require_real_robot" default="true"/>
   <arg name="use_realtime_feedback" default="false"/>
   <arg name="feedback_timeout" default="0.2"/>
+  <arg name="adaptive_jtc_queue" default="false"/>
   <arg name="max_command_queue_duration" default="1.0"/>
   <arg name="motion_trace_prefix" default=""/>
   <arg name="motion_trace_capacity" default="120000"/>
@@ -54,6 +55,7 @@
       <param name="require_real_robot" value="$(arg require_real_robot)"/>
       <param name="use_realtime_feedback" value="$(arg use_realtime_feedback)"/>
       <param name="feedback_timeout" value="$(arg feedback_timeout)"/>
+      <param name="adaptive_jtc_queue" value="$(arg adaptive_jtc_queue)"/>
       <param name="max_command_queue_duration" value="$(arg max_command_queue_duration)"/>
       <param name="motion_trace_prefix" value="$(arg motion_trace_prefix)"/>
       <param name="motion_trace_capacity" value="$(arg motion_trace_capacity)"/>

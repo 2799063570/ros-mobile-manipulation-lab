@@ -15,6 +15,12 @@
   <arg name="nsg_device" default="cuda"/>
   <arg name="velocity_scaling" default="0.10"/>
   <arg name="acceleration_scaling" default="0.10"/>
+  <arg name="feedback_timeout" default="0.30" doc="Maximum age of valid joint feedback in seconds"/>
+  <arg name="adaptive_jtc_queue" default="false" doc="Adjust software lookahead from confirmed cabinet buffer depth"/>
+  <arg name="trajectory_jerk_limit" default="" doc="Experimental per-joint jerk limit override in rad/s^3"/>
+  <arg name="record_motion" default="false"/>
+  <arg name="motion_bag_prefix" default="$(env HOME)/aubo_motion"/>
+  <arg name="motion_trace_capacity" default="120000"/>
   <include file="$(find aubo_sorting)/launch/scenarios/eye_to_hand_can_sorting_real.launch" pass_all_args="true">
     <arg name="use_nsg" value="true"/>
   </include>

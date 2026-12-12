@@ -210,6 +210,8 @@ private:
     std::atomic<bool> position_controller_started_{false};
     std::atomic<bool> jtc_feed_started_{false};
     static constexpr std::size_t JTC_QUEUE_TARGET_POINTS = 40; // 200 ms, separate from MAC.
+    bool adaptive_jtc_queue_{false};
+    std::atomic<std::int64_t> observed_mac_end_ns_{0};
     std::atomic<std::uint64_t> jtc_backpressure_waits_{0};
     bool stream_reference_initialized_{false}; // Feeder-owned, set on its first dequeue.
     std::atomic<bool> startup_reference_seeded_{false};
@@ -266,6 +268,8 @@ private:
                           const ros::Time& stamp, std::chrono::steady_clock::time_point sampled,
                           bool pushed);
     bool motionFeedbackFresh();
+    std::size_t jtcQueueTarget(std::int64_t now_ns) const;
+    void observeJtcMacDepth(int scalars, std::int64_t query_start_ns);
     double oldestQueuedCommandAgeMs(); // Consumer thread only (SPSC peek).
 
     // -------------------------------------------------------------------------

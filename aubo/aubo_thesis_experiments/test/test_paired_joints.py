@@ -1,16 +1,34 @@
 import copy
 import csv
 import io
+import json
+import math
+from tempfile import TemporaryDirectory
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
-from aubo_thesis_experiments.paired_joints import JOINTS, export_feedback
+from aubo_thesis_experiments.paired_joints import (
+    JOINTS, duration_ns, execution_duration, export_feedback, reverse_joint_trajectory, save_json, spline_jerk_rms,
+    synchronize_joint_trajectories, tcp_position_errors, tracking_timing_candidates, trajectory_metrics,
+)
 
 
 def stamp(seconds, nanos=0):
     return {'secs': seconds, 'nsecs': nanos}
+
+
+def tcp_test_model():
+    links = ['base_link', *[f'link_{n}' for n in range(len(JOINTS))], 'tcp_link']
+    joints = [
+        f'<joint name="{name}" type="revolute"><parent link="{parent}"/><child link="{child}"/>'
+        '<axis xyz="0 0 1"/></joint>'
+        for name, parent, child in zip(JOINTS, links, links[1:])
+    ]
+    joints.append(f'<joint name="tool" type="fixed"><parent link="{links[-2]}"/><child link="tcp_link"/>'
+                  '<origin xyz="1 0 0"/></joint>')
+    return '<robot name="test">' + ''.join(f'<link name="{link}"/>' for link in links) + ''.join(joints) + '</robot>'
 
 
 def controller_log():
@@ -69,6 +87,113 @@ class PairedFeedbackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'increasing'):
             export_feedback(records, trajectory, output)
         output.open.assert_not_called()
+
+    def test_return_reverses_time_and_velocity_and_keeps_acceleration(self):
+        points = [
+            {'positions': [q] * 6, 'velocities': [v] * 6, 'accelerations': [a] * 6,
+             'effort': [], 'time_from_start': t}
+            for q, v, a, t in ((0, 0, 0, stamp(0, 200_000_000)), (1, .1, .2, stamp(1)),
+                               (2, 0, 0, stamp(3)))
+        ]
+        original = {'header': {'stamp': stamp(23)}, 'joint_names': JOINTS, 'points': points}
+        returned = reverse_joint_trajectory(original, [1.999] * 6)
+        back = returned['points']
+        self.assertEqual([p['positions'][0] for p in back], [1.999, 2, 1, 0])
+        self.assertEqual([duration_ns(p['time_from_start']) for p in back],
+                         [0, 500_000_000, 2_500_000_000, 3_300_000_000])
+        self.assertEqual(back[2]['velocities'], [-.1] * 6)
+        self.assertEqual(back[2]['accelerations'], (.2,) * 6)
+        self.assertEqual(original['header']['stamp'], stamp(23))
+        original['points'][-1]['velocities'] = [.01] * 6
+        with self.assertRaisesRegex(ValueError, 'ends at rest'):
+            reverse_joint_trajectory(original, [1.999] * 6)
+
+    def test_synchronize_stretches_motion_and_derivatives(self):
+        first = {'joint_names': JOINTS, 'points': [
+            dict(positions=[q] * 6, velocities=[v] * 6, accelerations=[a] * 6, effort=[],
+                 time_from_start=stamp(seconds, 200_000_000))
+            for seconds, q, v, a in ((0, 0, 0, 0), (1, 1, .3, .1), (2, 2, 0, 0))
+        ]}
+        second = copy.deepcopy(first)
+        second['points'][1]['time_from_start'] = stamp(2, 200_000_000)
+        second['points'][2]['time_from_start'] = stamp(4, 200_000_000)
+        paths, duration = synchronize_joint_trajectories({'nsg': first, 'rrt_connect': second})
+        self.assertEqual(duration, 4.5)
+        self.assertEqual(paths['nsg']['points'][0]['time_from_start'], stamp(0, 500_000_000))
+        self.assertEqual(paths['nsg']['points'][-1]['time_from_start'], stamp(4, 500_000_000))
+        self.assertEqual(paths['nsg']['points'][-1]['time_from_start'],
+                         paths['rrt_connect']['points'][-1]['time_from_start'])
+        self.assertEqual(paths['nsg']['points'][1]['positions'], first['points'][1]['positions'])
+        self.assertEqual(paths['nsg']['points'][1]['velocities'], [.15] * 6)
+        self.assertEqual(paths['nsg']['points'][1]['accelerations'], [.025] * 6)
+        self.assertAlmostEqual(spline_jerk_rms(paths['nsg']), spline_jerk_rms(first) / 8)
+        self.assertEqual(first['points'][1]['time_from_start'], stamp(1, 200_000_000))
+        paths, duration = synchronize_joint_trajectories({'nsg': first, 'rrt_connect': second}, 6.0)
+        self.assertEqual(duration, 6.0)
+        self.assertTrue(all(path['points'][-1]['time_from_start'] == stamp(6) for path in paths.values()))
+
+    def test_tracking_clock_improves_speed_cost_at_fixed_duration(self):
+        path = {'joint_names': JOINTS[::-1], 'points': [
+            dict(positions=[0.] * 5 + [q], velocities=[0.] * 6, accelerations=[0.] * 6, effort=[],
+                 time_from_start=stamp(t, 500_000_000))
+            for t, q in ((0, 0.), (3, .6), (10, .8))
+        ]}
+        model = tcp_test_model()
+        timed, metrics = next(tracking_timing_candidates(path, model, [1.] * 6, [1.] * 6))
+        self.assertEqual(timed['joint_names'], path['joint_names'])
+        self.assertEqual(timed['points'][0], path['points'][0])
+        self.assertEqual(timed['points'][-1], path['points'][-1])
+        original_knot = next(p for p in timed['points'] if p['positions'] == path['points'][1]['positions'])
+        self.assertGreater(duration_ns(original_knot['time_from_start']), 3_500_000_000)
+        for metric in ('joint_speed_rms_rad_s', 'tcp_speed_rms_mm_s', 'joint_jerk_rms_rad_s3'):
+            baseline, optimized = metrics[metric]
+            self.assertLess(optimized, baseline)
+        self.assertLess(metrics['midpoint_deviation_max_rad'], 1e-7)
+        self.assertFalse(any(tracking_timing_candidates(path, model, [.001] * 6, [1.] * 6)))
+
+    def test_previous_nonuniform_duration_policy_can_still_be_loaded(self):
+        policy = {'policy': 'nsg_only_slowdown', 'method_duration_s': {'nsg': 3., 'rrt_connect': 2.5}}
+        self.assertEqual(execution_duration(policy, 'rrt_connect'), 2.5)
+
+    def test_metrics_use_command_for_selected_goal_instead_of_saved_timing(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            method = pair / 'nsg'
+            run = method / 'executions' / 'trial'
+            run.mkdir(parents=True)
+            save_json(run / 'execution_status.json', {'goal_id': 'selected', 'command_duration_s': 2.,
+                                                    'final_error_max_rad': .001})
+            save_json(method / 'planning_status.json', {'planned_joint_length_rad': 1., 'client_wall_s': .03})
+
+            def command(displacement):
+                return {'joint_names': JOINTS, 'points': [
+                    {'positions': [q] * 6, 'velocities': [0.] * 6, 'accelerations': [0.] * 6,
+                     'effort': [], 'time_from_start': stamp(t)}
+                    for q, t in ((0., 0), (displacement, 2))]}
+
+            unrelated = command(2.)
+            selected = command(.5)
+            save_json(method / 'timing.json', {'trajectory': {'joint_trajectory': unrelated}})
+            events = [{'kind': 'goal', 'message': {'goal_id': {'id': goal}, 'goal': {'trajectory': trajectory}}}
+                      for goal, trajectory in (('another-goal', unrelated), ('selected', selected))]
+            (run / 'controller.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+            rows = [{f'{joint}_{field}_rad': value for joint in JOINTS
+                     for field, value in (('actual', .1), ('desired', 0.))}]
+            metrics = trajectory_metrics(pair, 'nsg', 'trial', rows)
+            self.assertAlmostEqual(metrics['timed_joint_length_rad'], .5 * len(JOINTS)**.5)
+            self.assertAlmostEqual(metrics['command_jerk_rms_rad_s3'], spline_jerk_rms(selected))
+            self.assertAlmostEqual(metrics['tracking_rmse_rad'], .1)
+            self.assertEqual(metrics['planned_joint_length_rad'], 1.)
+
+    def test_tcp_error_uses_actual_minus_desired_in_base_frame(self):
+        row = {f'{joint}_{kind}_rad': (math.pi / 2 if joint == JOINTS[0] and kind == 'actual' else 0.)
+               for joint in JOINTS for kind in ('desired', 'actual')}
+        row['time_s'] = .2
+        error = tcp_position_errors({'nsg': [row]}, tcp_test_model())['nsg'][0]
+        self.assertAlmostEqual(error['x_error_mm'], -1000.)
+        self.assertAlmostEqual(error['y_error_mm'], 1000.)
+        self.assertAlmostEqual(error['z_error_mm'], 0.)
+        self.assertAlmostEqual(error['position_error_mm'], 1000. * math.sqrt(2))
 
 
 if __name__ == '__main__':

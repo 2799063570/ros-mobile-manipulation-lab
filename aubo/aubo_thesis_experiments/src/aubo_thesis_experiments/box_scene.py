@@ -8,7 +8,7 @@ from geometry_msgs.msg import Pose, PoseStamped
 from moveit_msgs.msg import CollisionObject, PlanningSceneComponents
 from moveit_msgs.srv import ApplyPlanningScene, ApplyPlanningSceneRequest, GetPlanningScene
 from shape_msgs.msg import SolidPrimitive
-from tf.transformations import quaternion_matrix
+from tf.transformations import quaternion_from_matrix, quaternion_matrix
 
 BOX_PREFIX = 'thesis_box_'
 
@@ -50,6 +50,41 @@ def pose_matrix(pose):
     matrix = quaternion_matrix([orientation.x, orientation.y, orientation.z, orientation.w])
     matrix[:3, 3] = [pose.position.x, pose.position.y, pose.position.z]
     return matrix
+
+
+def transform_pose(pose, source, target, listener):
+    if source == target:
+        return pose
+    listener.waitForTransform(target, source, rospy.Time(0), rospy.Duration(5))
+    stamped = PoseStamped(pose=pose)
+    stamped.header.frame_id = source
+    return listener.transformPose(target, stamped).pose
+
+
+def read_boxes(frame, listener):
+    """Read the workbench's boxes from MoveIt into the chosen editing frame."""
+    rospy.wait_for_service('/get_planning_scene', timeout=5)
+    get_scene = rospy.ServiceProxy('/get_planning_scene', GetPlanningScene)
+    components = PlanningSceneComponents(components=PlanningSceneComponents.WORLD_OBJECT_GEOMETRY)
+    rows = []
+    for obj in get_scene(components).scene.world.collision_objects:
+        if not obj.id.startswith(BOX_PREFIX):
+            continue
+        if (len(obj.primitives) != 1 or len(obj.primitive_poses) != 1 or obj.meshes or obj.planes
+                or obj.primitives[0].type != SolidPrimitive.BOX or len(obj.primitives[0].dimensions) != 3):
+            raise ValueError('场景中的实验物体不是单个矩形盒子：' + obj.id)
+        matrix = pose_matrix(obj.pose) @ pose_matrix(obj.primitive_poses[0])
+        pose = Pose()
+        pose.position.x, pose.position.y, pose.position.z = matrix[:3, 3]
+        (pose.orientation.x, pose.orientation.y, pose.orientation.z,
+         pose.orientation.w) = quaternion_from_matrix(matrix)
+        local = pose_matrix(transform_pose(pose, obj.header.frame_id, frame, listener))
+        if not np.allclose(local[:3, 2], [0, 0, 1], atol=1e-6, rtol=0):
+            raise ValueError('盒子在所选坐标系中有倾斜角，无法只用偏航编辑：' + obj.id)
+        yaw = math.degrees(math.atan2(local[1, 0], local[0, 0]))
+        rows.append((obj.id[len(BOX_PREFIX):], *local[:3, 3], *obj.primitives[0].dimensions, yaw))
+    box_document(frame, rows)
+    return sorted(rows)
 
 
 def verify_boxes(objects, document, planning_frame):

@@ -30,6 +30,11 @@ namespace aubo_ros_control
 {
 namespace
 {
+constexpr std::int64_t kPointPeriodNs = 5000000; // Fixed TCP2CANBUS period.
+constexpr int kMacReservePoints = 24;
+constexpr int kCombinedLookaheadPoints = 54;
+constexpr int kMinJtcQueuePoints = 20;
+
 void updateAtomicMax(std::atomic<double>& destination, double value)
 {
     double current = destination.load(std::memory_order_relaxed);
@@ -157,6 +162,7 @@ bool AuboHardwareInterface::init()
     nh_.param<bool>       ("require_real_robot", require_real_robot_, true);
     nh_.param<bool>       ("use_realtime_feedback", use_realtime_feedback_, false);
     nh_.param<double>     ("feedback_timeout", feedback_timeout_s_, 0.2);
+    nh_.param<bool>       ("adaptive_jtc_queue", adaptive_jtc_queue_, false);
     nh_.param<double>     ("max_command_queue_duration", max_command_queue_duration_s_, 1.0);
     // JointTrajectoryController 按位置/速度/加速度做五次样条插值。再次低通和
     // 大死区会造成相位滞后与台阶命令，从而导致抖动和跟踪超差。
@@ -443,12 +449,30 @@ bool AuboHardwareInterface::canGenerateJtcSample()
         return true;
     // Also run the feedback watchdog while the producer is intentionally waiting.
     if (!motionFeedbackFresh()) return false;
-    const auto limit = jtc_feed_started_.load() ? JTC_QUEUE_TARGET_POINTS :
+    const auto limit = jtc_feed_started_.load() ? jtcQueueTarget(HardwareMotionTrace::ns()) :
         static_cast<std::size_t>(trajectory_preload_points_);
     if (ros_motion_queue_.size_approx() < limit)
         return !hybrid_control_enabled_ || hybridCanGenerate();
     jtc_backpressure_waits_.fetch_add(1, std::memory_order_relaxed);
     return false;
+}
+
+std::size_t AuboHardwareInterface::jtcQueueTarget(std::int64_t now_ns) const
+{
+    if (!adaptive_jtc_queue_)
+        return JTC_QUEUE_TARGET_POINTS;
+    const auto mac_points = (observed_mac_end_ns_.load(std::memory_order_relaxed) - now_ns) / kPointPeriodNs;
+    if (mac_points < kMacReservePoints)
+        return JTC_QUEUE_TARGET_POINTS;
+    return std::max<std::int64_t>(kMinJtcQueuePoints, kCombinedLookaheadPoints - mac_points);
+}
+
+void AuboHardwareInterface::observeJtcMacDepth(int scalars, std::int64_t query_start_ns)
+{
+    const int points = std::min(scalars, mac_buffer_target_) / NUM_JOINTS;
+    // Count consumption from the query start, so a slow or stale observation
+    // restores the software reserve. This estimate controls generation only.
+    observed_mac_end_ns_.store(query_start_ns + points * kPointPeriodNs, std::memory_order_relaxed);
 }
 
 void AuboHardwareInterface::write(const ros::Time& time,
@@ -1215,7 +1239,8 @@ void AuboHardwareInterface::publishWaypointToRobot()
         status.name = "Aubo hardware motion flow";
         status.hardware_id = server_host_;
         addDiagnosticValue(status, "trajectory_execution_mode", "jtc");
-        addDiagnosticValue(status, "jtc_queue_target_points", std::to_string(JTC_QUEUE_TARGET_POINTS));
+        addDiagnosticValue(status, "jtc_queue_target_points", std::to_string(jtcQueueTarget(HardwareMotionTrace::ns())));
+        addDiagnosticValue(status, "jtc_adaptive_queue", adaptive_jtc_queue_ ? "true" : "false");
         addDiagnosticValue(status, "jtc_backpressure_waits_total", std::to_string(jtc_backpressure_waits_.load()));
         addDiagnosticValue(status, "controller_state_time_basis", "ROS wall stamp; fixed 5ms trajectory samples paced by queue capacity");
         const bool rpc_error = diagnosis_failures > 0 || send_failures > 0 || stream_fault;
@@ -1454,6 +1479,9 @@ void AuboHardwareInterface::publishWaypointToRobot()
             publish_flow_window(true);
             break;
         }
+        if (adaptive_jtc_queue_ && mac_confirmed)
+            observeJtcMacDepth(current_macsz, std::chrono::duration_cast<std::chrono::nanoseconds>(
+                diagnosis_start.time_since_epoch()).count());
         if (hybrid_control_enabled_ && current_macsz > MotionHoldFence::max_mac_scalars)
         {
             ROS_ERROR("[AuboHW/hybrid] MAC diagnosis exceeds the supported FIFO bound");

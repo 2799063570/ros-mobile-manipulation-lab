@@ -35,17 +35,48 @@ rosrun aubo_thesis_experiments analyze_detection.py ~/aubo_experiments/detection
 
 ### 2. 盒子障碍与配对规划
 
-使用实机分拣工位以及启动了原生 NSG 后端的 MoveIt。若工位已经启动，直接运行下面的工作台命令。只启动工位做规划对比时，可使用实验 3 的 launch 并传入 `start_task:=false start_perception:=false start_camera:=false start_gripper:=false rqt:=false`。
+实机规划需要 MoveIt 和原生 NSG 后端。如果尚未启动实机 ROS 工位，可在第一个终端启动规划所需的节点。
+
+```bash
+source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
+roslaunch aubo_thesis_experiments sorting_comparison_real.launch \
+  start_task:=false start_perception:=false start_camera:=false start_gripper:=false rqt:=false
+```
+
+在另一个已加载相同工作空间、使用同一个 `ROS_MASTER_URI` 的终端运行工作台。若实机工位已启动，可直接从这一步开始。用 `rosservice info /get_planning_scene` 检查当前终端是否连到了 MoveIt。
 
 ```bash
 roslaunch aubo_thesis_experiments experiment_workbench.launch \
   start_detection:=false start_paired_planning:=true
 ```
 
-1. 在分拣台上摆好盒子，测量每个盒子的**中心**、长宽高和绕 Z 轴偏航。在「障碍物配对规划」填写相同数据，坐标与尺寸单位为 m，角度为 °，默认坐标系为 `base_link`。点击「应用到 PlanningScene」，程序通过 TF 转到 MoveIt 的规划坐标系，在 RViz 核对结果。已有桌面、相机支架和容器保留。做无盒子对照时，移走实物、清空表格并应用。
-2. 分别在选定的起点和终点停稳后点击「记录起点」「记录终点」。点击「配对规划」，两路规划使用同一完整场景、同一起终点和相同请求预算。界面显示规划耗时、关节空间路径长度或失败原因，也可将所选轨迹发布至 RViz 预览。执行记录采用各自时间化流程，NSG 保留原生样条并加入起步过渡，RRT-Connect 使用 MoveIt 时间化；两路都做轨迹复核。比较执行时长时需计入这些时间化差异。
-3. 如需运动，先复位到共同起点，保持实物和规划场景一致，并让其他运动入口空闲。选择算法后点击「执行所选轨迹」并确认。执行前会重新核对场景、起点及轨迹。另一条轨迹需在再次复位后单独执行。
-4. 点击「保存规划与执行记录」导出当前配对目录。每个算法保留原始规划、时间化轨迹和路点 CSV；执行记录包含控制器原始消息、期望与实测六轴角度的 `feedback.csv` 和执行状态。两路都完成并保存时，可使用下文的 `plot_paired_joints.py` 对照绘图。保存前的数据位于当前工作台的临时目录，改设场景或重新规划前请先导出需要保留的配对。
+工作台先打开时可编辑盒子草稿，应用及配对规划会在对应服务就绪后可用。如果日志显示 `auto-starting new master`，请核对工位启动终端的 `ROS_MASTER_URI`。仅连接机械臂控制器时，还需要启动 ROS 工位。
+
+1. 在「障碍物配对规划」点击「添加盒子」。在俯视图拖动盒体调整 X/Y，拖动橙色手柄调整长/宽。在侧视图拖动盒体调整 X/Z，拖动手柄调整高度。两块视图随窗口放大。滚轮以光标位置缩放，按住中键或右键拖动平移，点击「适合视图」恢复完整视野。表格可精确设置每个盒子的**中心**、长宽高和绕 Z 轴偏航，坐标与尺寸单位为 m，角度为 °，默认坐标系为 `base_link`。「读取已应用盒子」可把 MoveIt 当前的实验盒子载入表格继续编辑。
+2. 按实物测量值核对尺寸和位置后，点击「应用到 PlanningScene」。程序通过 TF 转到 MoveIt 的规划坐标系，回读确认后才允许规划。分拣 RViz 配置会显示草稿盒子。已经打开的 RViz 可用 **Add → MarkerArray** 手动订阅 `/thesis_experiment/obstacle_preview`。应用后在 **MotionPlanning → Scene Geometry** 中查看碰撞盒。已有桌面、相机支架和容器保留。做无盒子对照时，移走实物、清空表格并应用。
+3. 机械臂在起点停稳后点击「记录实机起点」。在 RViz 的 **MotionPlanning → Planning Request** 将 **Planning Group** 设为 `aubo_i5` 并开启 **Query Goal State**。用 **Interact** 拖动橙色目标的末端手柄，回到工作台点击「记录 RViz 终点」。工作台保存 RViz 当前六轴目标。也可以在实机停稳后使用「记录实机终点」。
+4. 点击「配对规划」，两路规划使用同一完整场景、同一起终点和相同请求预算。界面显示规划耗时、关节空间路径长度或失败原因，也可将所选轨迹发布至 RViz 预览。执行记录采用各自时间化流程，NSG 保留原生样条并加入起步过渡，RRT-Connect 使用 MoveIt 时间化；两路都做轨迹复核。比较执行时长时需计入这些时间化差异。
+5. 如需运动，先复位到共同起点，保持实物和规划场景一致，并让其他运动入口空闲。选择算法后点击「执行所选轨迹」并确认。第一条执行成功并停稳后，可点击「原路返回起点」并单独确认。工作台反向使用最近一次成功执行的时间化轨迹，复核当前终点、场景、碰撞和关节动力学。返回并确认在起点容差内后，再切换算法执行。
+6. 点击「保存规划与执行记录」导出当前配对目录。每个算法保留原始规划、时间化轨迹和路点 CSV。正式执行记录在 `executions/`，返程记录在 `returns/`，均包含控制器原始消息、期望与实测六轴角度的 `feedback.csv` 和执行状态。可用下文的 `plot_paired_joints.py` 分析单路或对照两路。重启工作台后，可通过「打开已保存配对」选择导出目录里的 `pair.json`，继续这组实验。
+7. 在「轨迹可视化」选择单个配对文件夹，或选择包含多组配对的导出目录。工作台默认预览各算法最近一次反馈完整的正向执行。更换执行记录后点「绘制轨迹」。「图形」可切换关节轨迹、关节位置误差和末端位置误差。两类误差均使用同一反馈时刻的实测量减期望量。末端位置由关节角和配对中保存的 URDF 正运动学计算，图中显示基座坐标系的 X/Y/Z 误差与三维误差范数。右侧显示所选执行的路径与跟踪参数。需要导出时点「保存图片…」，可选 PNG、PDF 或 SVG。
+
+「图幅」可按论文的双栏通栏宽度设置毫米尺寸，预览和导出共用同一尺寸。默认宽 170 mm，末端误差图高 82 mm，两类六轴图高 105 mm。宽度应用到所有图，高度按图形单独设置。保存默认选用矢量 SVG，可插入 Word。命令行用 `--width-mm` 和 `--height-mm` 设置相同尺寸。
+
+编译后用新版分拣 RViz 配置打开 RViz，确认 Displays 中已启用「读取实验终点」。已有 RViz 配置也可通过 **Displays → Add → aubo_thesis_experiments → GoalReader** 加入读取插件。RViz 和工作台使用同一个 ROS master。
+
+「规划调用」记录工作台调用规划服务的往返耗时。「调用后时间化与复核」单列实验工具的后续耗时。NSG 的原生轨迹生成与原生复核已计入其规划调用。配对服务、审计节点和 NSG 场景桥在启动时初始化机器人碰撞几何，每轮仍按完整场景校验。NSG 运行目录另有 `backend_stages.json` 与 `compute_stages.json`，可核对场景转换、规划导出和审计耗时。
+
+实验二默认速度比例为 0.50、加速度比例为 0.40，两种规划器使用相同请求值。工作台分别时间化两条路径，再用两条运动段中较长的时长作为共同目标，统一起步过渡。时间拉伸保留关节路点，并相应降低速度和加速度。两条轨迹均通过碰撞及动力学复核后才可执行。「计划执行」显示统一后的指令时长。通过「调整配对执行时长」可指定共同执行时长下限，另生成一组配对。已统一时长的配对以现有时长为最低值。命令行可用 `plan --common-duration` 或 `synchronize <配对目录> --minimum-duration 50 --output <新目录>`。新配对保留 `original_timing.json` 和 `execution_timing.json`，可核对原始时间和共同指令时长。旧轨迹及实测反馈保存在原导出目录里。
+
+排查实机跟踪滞后时，可在启动 `sorting_comparison_real.launch` 时加上 `record_motion:=true`，并用 `motion_bag_prefix` 指定记录前缀。采集包含关节目标与反馈、软件队列、MAC 水位及驱动诊断。驱动正常关闭后会写出硬件跟踪 CSV。先用相同路径和时长记录基线，再比较每次仅改变一项设置的复测。
+
+实验实机入口的有效关节反馈年龄阈值默认为 300 ms，可用 `feedback_timeout:=0.20` 恢复 200 ms。该值在硬件节点启动时读取。过期仍锁定停流，诊断或发点 SDK 调用失败仍可触发停机。比较执行数据时记录阈值和反馈模式。
+
+对照主机端排队延迟时，可同时传入 `adaptive_jtc_queue:=true record_motion:=true`。启用后根据柜端已确认的水位和查询耗时调节主机待发队列上限。柜端估计余量低于 24 点时恢复 40 点上限。首次预装、柜端补点目标、5 ms 采样节拍和执行保护沿用原设置。用原配对的同一条时间化轨迹比较前后，核对 `jtc_queue_target_range_points`、路点排队时长、跟踪误差和柜端最低水位。
+
+启动工位时可用 `trajectory_jerk_limit:=10` 为六轴指定同一试验 jerk 限值，单位 rad/s³。默认使用 `ruckig_limits.yaml` 的 1.0/1.25 rad/s³。速度和加速度倍率仍按规划请求设置。改变 jerk 配置后重新规划并保存新配对，两个算法使用同一配置。各配对会保存当时的 `ruckig` 参数。
+
+统一时长后自动对 NSG 做跟踪时间化。以六轴和 TCP 的速度均方根为代理指标，给速度集中的运动段分配更多时间，同时在其他区段补回时间。共同指令时长、起步过渡、NSG 原关节路点和 RRT-Connect 的指令保持一致。候选须满足原请求的速度与加速度比例、样条偏差与 RMS jerk 条件，并通过冻结场景的碰撞与动力学复核。无合格候选时沿用基础的等时长轨迹，结果记在 `execution_timing.json` 的 `nsg_tracking_timing` 中。旧等时长配对可在「调整配对执行时长」填 0 生成应用新版时间化的配对。跟踪误差仍根据实机反馈计算，评估方法时把 NSG 的时间化开销单列。
 
 ### 3. 分拣算法组合
 
@@ -235,11 +266,12 @@ rosrun aubo_thesis_experiments paired_joint_experiment.py plan \
 
 两路原始规划结果单独保存。原始端点与指定端点的偏差均须在 0.001 rad 以内，之后把首末路点统一到指定关节角，再使用同一套 MoveIt 时间参数化、Ruckig 和样条限额适配器，并复核时间化后的样条采样点。RRT-Connect 使用工位 OMPL YAML 中的 `RRTConnect`。`--planning-time` 是 MoveIt 请求预算，NSG 的后端超时由其部署参数控制。比较规划耗时前须核对两边的时间预算以及日志中的服务耗时、规划器报时和时间化开销。
 
-现场核对保存的轨迹后，先把机械臂复位到同一个起点。下列两个 `execute` 命令分别请求实机运动，中间由操作员复位，每次用新的运行编号。程序发送之前检查同一工位的碰撞几何、关节起点和样条。实际起点容差为每轴 0.005 rad，实际角度随记录保存。
+现场核对保存的轨迹后，先把机械臂复位到同一个起点。每次实机运动单独发起，并使用新的运行编号。配对场景已启动原生 NSG 复核服务时，可以在第一条轨迹成功执行并停稳后用 `--return-from` 原路返回。程序发送之前检查同一工位的碰撞几何、关节起点和样条。实际起点容差为每轴 0.005 rad，实际角度随记录保存。
 
 ```bash
 rosrun aubo_thesis_experiments paired_joint_experiment.py execute "$HOME/e5/scene01_pair01" nsg --run-id nsg01
-# 确认已停稳，再复位到同一个起点
+# 确认已停稳在终点，再发起返程
+rosrun aubo_thesis_experiments paired_joint_experiment.py execute "$HOME/e5/scene01_pair01" nsg --run-id back01 --return-from nsg01
 rosrun aubo_thesis_experiments paired_joint_experiment.py execute "$HOME/e5/scene01_pair01" rrt_connect --run-id rrt01
 ```
 
@@ -252,7 +284,7 @@ rosrun aubo_thesis_experiments plot_paired_joints.py "$HOME/e5/scene01_pair01" \
   --nsg-run nsg01 --rrt-run rrt01 --output "$HOME/e5/scene01_pair01_figure"
 ```
 
-出图仅需 Python 和 Matplotlib。可将配对目录复制回分析机，用本包的 `src` 加入 `PYTHONPATH`，直接运行绘图脚本。输出 3 行 × 2 列的六轴曲线和 `source_data.csv`，图保存为 SVG、PDF、PNG、600 dpi TIFF。实线为期望角，虚线为实测角，时间轴保留两次运动各自的实际时长。作图检查首末反馈距指令起终点在 0.25 s 内，途中采样间隔超过 0.25 s 时断开连线。每张图对应一对明确指定的执行记录。
+可将配对目录复制回分析机，用本包的 `src` 加入 `PYTHONPATH`，直接运行绘图脚本。绘图使用 Python 和 Matplotlib，末端位置计算还使用 NumPy。只有一路执行成功时，只传对应的运行编号。脚本输出六轴曲线、`source_data.csv` 和各关节 RMSE 与峰值误差 `tracking_metrics.csv`。`trajectory_metrics.csv` 记录执行时长、关节路点欧氏长度和控制器指令样条的 RMS jerk。用 `--plot joint_error` 输出六轴关节位置误差图，用 `--plot tcp_error` 输出末端位置误差图和逐时刻误差 `tcp_position_error.csv`。RMS jerk 对六轴和运动时间求均方根，排除起步过渡。图保存为 SVG、PDF 和 PNG，环境支持时也导出 600 dpi TIFF。实线为期望角，虚线为实测角。脚本检查首末反馈距指令起终点在 0.25 s 内，途中采样间隔超过 0.25 s 时断开连线。
 
 ## 三维定位、角度和宽度误差
 

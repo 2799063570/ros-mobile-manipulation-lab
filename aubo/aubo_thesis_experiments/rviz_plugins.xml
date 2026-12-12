@@ -1,0 +1,6 @@
+<library path="lib/libaubo_thesis_rviz_goal_reader">
+  <class name="aubo_thesis_experiments/GoalReader"
+         type="aubo_thesis_experiments::RvizGoalReader" base_class_type="rviz::Display">
+    <description>Expose the current MoveIt Query Goal State to the experiment workbench.</description>
+  </class>
+</library>

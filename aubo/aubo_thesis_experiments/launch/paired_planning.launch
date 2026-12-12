@@ -2,11 +2,15 @@
   <!-- Run alongside the real-workcell MoveIt and the strict Python NSG adapter. -->
   <arg name="start_trajectory_auditor" default="true"/>
   <arg name="native_nsg" default="false"/>
+  <arg name="wait_for_moveit" default="false"/>
   <node if="$(arg start_trajectory_auditor)" pkg="aubo_thesis_experiments"
-        type="audit_trajectory_node" name="thesis_trajectory_auditor" required="true" output="screen"/>
+        type="audit_trajectory_node" name="thesis_trajectory_auditor" required="true" output="screen">
+    <param name="wait_for_moveit" value="$(arg wait_for_moveit)"/>
+  </node>
   <node pkg="aubo_thesis_experiments" type="paired_planning_node" name="paired_planning"
         required="true" output="screen">
     <rosparam command="load" file="$(find aubo_moveit_config)/config/ompl_planning.yaml"/>
     <param name="native_nsg" value="$(arg native_nsg)"/>
+    <param name="wait_for_moveit" value="$(arg wait_for_moveit)"/>
   </node>
 </launch>

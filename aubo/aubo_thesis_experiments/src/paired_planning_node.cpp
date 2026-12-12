@@ -9,6 +9,8 @@
 
 #include <stdexcept>
 
+#include "wait_for_moveit.hpp"
+
 namespace {
 using planning_request_adapter::PlanningRequestAdapter;
 using planning_request_adapter::PlanningRequestAdapterPtr;
@@ -74,6 +76,9 @@ public:
     const auto model = loader_.getModel();
     if (!model)
       throw std::runtime_error("robot_description unavailable");
+    // Initialize MoveIt's thread-local robot collision geometry before ros::spin()
+    // serves a trial. Each request still reconstructs its supplied full scene.
+    const planning_scene::PlanningScene warm_collision_cache(model);
     pipeline_.reset(new planning_pipeline::PlanningPipeline(
         model, private_, "ompl_interface/OMPLPlanner", std::vector<std::string>{}));
     if (!pipeline_->getPlannerManager())
@@ -158,8 +163,14 @@ private:
                 moveit_msgs::MotionPlanResponse& output)
   {
     planning_interface::MotionPlanResponse result;
-    const bool solved = pipeline.generatePlan(sceneFrom(request.scene), request.motion_plan_request, result);
+    const auto begin = ros::WallTime::now();
+    const auto scene = sceneFrom(request.scene);
+    const auto scene_ready = ros::WallTime::now();
+    const bool solved = pipeline.generatePlan(scene, request.motion_plan_request, result);
     result.getMessage(output);
+    ROS_DEBUG_NAMED("paired_timing", "%s scene rebuild %.3f s, planning pipeline %.3f s",
+                    request.motion_plan_request.planner_id.c_str(), (scene_ready-begin).toSec(),
+                    (ros::WallTime::now()-scene_ready).toSec());
     if (!solved && output.error_code.val == moveit_msgs::MoveItErrorCodes::SUCCESS)
       output.error_code.val = moveit_msgs::MoveItErrorCodes::PLANNING_FAILED;
   }
@@ -254,6 +265,8 @@ private:
 int main(int argc, char** argv)
 {
   ros::init(argc, argv, "paired_planning");
+  if (!aubo_thesis_experiments::waitForMoveIt())
+    return 0;
   try
   {
     PairedPlanning node;

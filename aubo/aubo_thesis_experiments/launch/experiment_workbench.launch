@@ -33,6 +33,7 @@
   </node>
   <include if="$(arg start_paired_planning)" file="$(find aubo_thesis_experiments)/launch/paired_planning.launch">
     <arg name="native_nsg" value="true"/>
+    <arg name="wait_for_moveit" value="true"/>
     <arg name="start_trajectory_auditor" value="$(arg start_trajectory_auditor)"/>
   </include>
   <node pkg="aubo_thesis_experiments" type="experiment_workbench.py" name="thesis_experiment_workbench"
@@ -41,6 +42,7 @@
     <param name="detection_dir" value="$(arg detection_dir)"/>
     <param name="planning_dir" value="$(arg planning_dir)"/>
     <param name="planning_frame" value="$(arg planning_frame)"/>
+    <param name="planning_first" value="$(eval not arg('start_detection'))"/>
     <param name="joint_states" value="$(arg joint_states)"/>
     <param name="controller" value="$(arg controller)"/>
     <param name="execute_action" value="$(arg execute_action)"/>

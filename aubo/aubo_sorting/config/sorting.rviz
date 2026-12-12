@@ -132,6 +132,17 @@ Visualization Manager:
       Update Interval: 0
       Value: true
       Visual Enabled: true
+    - Class: rviz/MarkerArray
+      Enabled: true
+      Marker Topic: /thesis_experiment/obstacle_preview
+      Name: 实验盒子预览
+      Namespaces: {}
+      Queue Size: 2
+      Value: true
+    - Class: aubo_thesis_experiments/GoalReader
+      Enabled: true
+      Name: 读取实验终点
+      Value: true
     - Acceleration_Scaling_Factor: 1
       Class: moveit_rviz_plugin/MotionPlanning
       Enabled: true

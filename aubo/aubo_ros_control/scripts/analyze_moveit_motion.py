@@ -198,10 +198,14 @@ def analyze(path, path_tolerance):
         mac_min = [numeric(v, "mac_active_window_min_scalars", -1.0)
                    for v in all_values]
         mac_min = [value for value in mac_min if value >= 0]
+        queue_targets = [numeric(v, "jtc_queue_target_points", -1.0) for v in all_values]
+        queue_targets = [target for target in queue_targets if target > 0]
         report["hardware_flow"] = {
             "trajectory_execution_modes": sorted({v.get("trajectory_execution_mode", "jtc") for v in all_values}),
             "controller_state_time_bases": sorted({v["controller_state_time_basis"] for v in all_values if v.get("controller_state_time_basis")}),
             "jtc_queue_target_points": numeric(all_values[-1], "jtc_queue_target_points", -1),
+            "jtc_queue_target_range_points": [min(queue_targets), max(queue_targets)] if queue_targets else None,
+            "jtc_adaptive_queue": any(v.get("jtc_adaptive_queue") == "true" for v in all_values),
             "jtc_backpressure_waits_total": get_max("jtc_backpressure_waits_total"),
             "mac_target_points": numeric(all_values[-1], "mac_target_points"),
             "mac_target_coverage_ms": numeric(all_values[-1], "mac_target_coverage_ms", -1.0),
