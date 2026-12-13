@@ -81,6 +81,9 @@ struct SortingTask {
   bool moveToPose(Pose p,const std::string& stage,bool=false) {
     poses.push_back(p); return stage!="box pre-place" || preplace_ok;
   }
+  bool moveToPreplace(double x,double y,double z,const std::string& category) {
+    return moveToPose(makePose(x,y,z), category+" pre-place");
+  }
   bool cartesianTo(Pose p,const std::string&) { poses.push_back(p);return true; }
   bool liftWithRecovery(double,double,const std::string&) { lift_angle=active_grasp_angle_;return lift_ok; }
   bool xyInTargetFrame(const std::string&,const std::vector<double>& xy,double& x,double& y) {

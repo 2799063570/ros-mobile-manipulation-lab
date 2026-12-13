@@ -59,6 +59,8 @@ public:
   std::string planning_pipeline_, planner_id_, planning_service_, group_name_{"aubo_i5"};
   std::string detection_model_{"gc_yolo"};
   int model_switches{0};
+  int resets{0};
+  void resetEmptyObservation(const char*) { ++resets; }
   bool switchDetectionModel(const std::string& value) {
     if (value != "yolo11n" && value != "gc_yolo") return false;
     ++model_switches;
@@ -178,6 +180,9 @@ int main() {
   config.detection_model="yolo11n";
   task.reconfigureCallback(config,0);
   assert(config.detection_model=="yolo11n" && task.model_switches==1);
+  config.grasp_offset_x=.01;
+  task.reconfigureCallback(config,0);
+  assert(task.resets==1 && task.grasp_offset_x_==.01);
   assert(task.instance_queue_.tracks().empty());
 }
 '''

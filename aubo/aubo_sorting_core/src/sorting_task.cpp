@@ -37,6 +37,15 @@ SortingTask::SortingTask(ros::NodeHandle nh, ros::NodeHandle private_nh)
   arm_.reset(new moveit::planning_interface::MoveGroupInterface(group_name_));// 初始化MoveGroupInterface
   arm_->setEndEffectorLink(end_effector_link_);
   arm_->setPoseReferenceFrame(target_frame_);
+  if (continuous_sorting_) {
+    vertical_reach_ = VerticalReach::fromModel(*arm_->getRobotModel()->getURDF(),
+        target_frame_, end_effector_link_, grasp_rpy_[0], grasp_rpy_[1],
+        arm_->getGoalPositionTolerance(), arm_->getGoalOrientationTolerance());
+    if (!vertical_reach_.enabled())
+      ROS_WARN("Vertical reach precheck unavailable for this model/frame/tool; retaining normal planning");
+    else
+      ROS_INFO("Vertical reach precheck enabled (arm %.3f m, tool %.3f m)", vertical_reach_.arm, vertical_reach_.tool);
+  }
   arm_->setPlanningTime(planning_time_);
   arm_->setPlanningPipelineId(planning_pipeline_);
   if (!planner_id_.empty()) arm_->setPlannerId(planner_id_);
@@ -283,6 +292,7 @@ std::pair<bool, std::string> SortingTask::startOperation(
   // 启动一个新的线程来执行操作 捕获状态+操作函数
   operation_thread_ = std::thread([this, state, operation]() {
     bool success = false;
+    unreachable_remaining_ = false;
     publishState(state);
     try
     {
@@ -306,7 +316,8 @@ std::pair<bool, std::string> SortingTask::startOperation(
       publishState(State::STOPPED, "operation cancelled");
     }
     else if (success)
-      publishState(State::READY, "waiting for panel command");
+      publishState(State::READY, unreachable_remaining_ ? "仅剩不可达目标，已跳过，请重新摆放并前往观察位" :
+                                                         "waiting for panel command");
     else
       publishState(State::ERROR, "operation failed");
   });
@@ -580,6 +591,10 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
   }
   detection_timeout_ = config.detection_timeout;
   detection_samples_ = config.detection_samples;
+  if (grasp_offset_x_ != config.grasp_offset_x || grasp_offset_y_ != config.grasp_offset_y) {
+    instance_queue_.invalidate();
+    resetEmptyObservation("grasp_offset_changed");
+  }
   grasp_offset_x_ = config.grasp_offset_x;
   grasp_offset_y_ = config.grasp_offset_y;
   stacked_grasp_offset_z_ = config.stacked_grasp_offset_z;

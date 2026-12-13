@@ -13,7 +13,7 @@ namespace aubo_sorting_core {
 void SortingTask::experimentEvent(const std::string& kind, const std::string& stage,
     const std::string& description, const std::string& status, double elapsed,
     std::uint64_t span, std::uint64_t parent,
-    const std::function<void(std::ostream&)>& append_fields) {
+    const std::function<void(std::ostream&)>& append_fields, std::uint64_t event_instance) {
   if (!experiment_enabled_) return;
   const auto quote = [](const std::string& s) { return "\"" + detail::jsonEscape(s) + "\""; };
   std::ostringstream out;
@@ -22,7 +22,7 @@ void SortingTask::experimentEvent(const std::string& kind, const std::string& st
       << ",\"condition\":" << quote(experiment_condition_)
       << ",\"scene_id\":" << quote(experiment_scene_id_)
       << ",\"attempt_id\":" << quote(attempt_id)
-      << ",\"instance_id\":" << active_instance_id_.load()
+      << ",\"instance_id\":" << (event_instance ? event_instance : active_instance_id_.load())
       << ",\"span_id\":" << span << ",\"parent_span_id\":" << parent
       << ",\"stage\":" << quote(stage) << ",\"description\":" << quote(description)
       << ",\"status\":" << quote(status) << ",\"elapsed_s\":" << elapsed

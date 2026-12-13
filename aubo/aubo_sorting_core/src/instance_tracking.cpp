@@ -14,6 +14,7 @@ namespace aubo_sorting_core
 {
 void SortingTask::resetEmptyObservation(const char* reason)
 {
+  unreachable_frames_ = 0;
   queue_empty_since_ = ros::WallTime();
   queue_empty_frames_ = 0;
   queue_empty_last_reset_reason_ = reason;
@@ -200,6 +201,18 @@ void SortingTask::targetWorker()
   }
 }
 
+void SortingTask::checkQueueReachability()
+{
+  instance_queue_.checkReachability([this](const ObjectQueue::Sample& sample) -> std::string {
+    const double x=sample.x+grasp_offset_x_, y=sample.y+grasp_offset_y_;
+    if (vertical_reach_.outside(x,y,table_z_+pregrasp_height_)) return "PREGRASP";
+    // Test the minimum allowed lift, not the preferred height: recovery may lower it.
+    if (table_z_+lift_min_height_+vertical_reach_.tool >= vertical_reach_.shoulder_z &&
+        vertical_reach_.outside(x,y,table_z_+lift_min_height_)) return "LIFT";
+    return {};
+  });
+}
+
 void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArray& message)
 {
   const QueueVisionPhase vision_phase = queue_vision_phase_.load();
@@ -357,13 +370,23 @@ void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArra
   }
   const bool observation_gap = queue_last_frame_.isZero() ||
       (now-queue_last_frame_).toSec() > queue_frame_max_age_;
-  instance_queue_.update(samples, now.toSec());
+  const auto unique_observations=instance_queue_.update(samples, now.toSec());
+  checkQueueReachability();
   queue_last_frame_ = now;
   if (observing && valid && samples.empty()) {// 如果是观察模式，且检测到有效目标，且目标队列为空
+    unreachable_frames_ = 0;
     instance_queue_.invalidate();
     if (observation_gap) resetEmptyObservation("observation_gap");
     if (queue_empty_since_.isZero()) queue_empty_since_ = now;
     ++queue_empty_frames_;
+  } else if (observing && instance_queue_.onlyUnreachable(now.toSec(),unique_observations)) {
+    // Require a fresh, sustained nonempty observation, separately from the
+    // empty-table window. A tentative or invalid detection cannot end a run.
+    if (observation_gap || !unreachable_frames_) {
+      resetEmptyObservation("only_unreachable");
+      unreachable_since_=now;
+    }
+    ++unreachable_frames_;
   } else {
     resetEmptyObservation(observing ? "nonempty_observation" : "not_observing");
   }
@@ -461,6 +484,8 @@ void SortingTask::publishInstanceQueue()
              << ",\"category\":\"" << detail::jsonEscape(track.sample.category)
              << "\",\"color\":\"" << detail::jsonEscape(track.sample.category)
              << "\",\"status\":\"" << ObjectQueue::statusName(track.status)
+             << "\",\"unreachable_stage\":\"" << (track.status==ObjectQueue::Status::UNREACHABLE ?
+                                                     track.unreachable_stage : "")
              << "\",\"position\":[" << track.sample.x << ',' << track.sample.y << ',' << track.sample.z
              << "],\"grasp_geometry_valid\":" << (track.sample.payload.grasp_geometry_valid ? "true" : "false")
              << ",\"grasp_angle\":";
@@ -510,6 +535,10 @@ bool SortingTask::continuousSortingOperation()
 {
   // The observation operation owns the epoch reset.  Preserve the tracks built
   // while travelling to, and settling at, the observation pose.
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    unreachable_frames_ = 0;  // Confirm a remaining-only scene after Start.
+  }
   queue_vision_phase_.store(QueueVisionPhase::COLLECT);
   publishState(State::DETECTING, "building instance queue");
   auto deadline = ros::WallTime::now() + ros::WallDuration(detection_timeout_);
@@ -517,6 +546,8 @@ bool SortingTask::continuousSortingOperation()
   while (ros::ok() && !stop_requested_.load()) {
     ObjectQueue::Track target;
     bool reserved = false;
+    bool remaining = false;
+    std::vector<ObjectQueue::Track> skipped;
     EmptyObservation empty;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -527,10 +558,27 @@ bool SortingTask::continuousSortingOperation()
       if (!queue_last_source_frame_.isZero() &&
           (now-queue_last_source_frame_).toSec() <= queue_frame_max_age_ &&
           !queue_last_frame_.isZero() &&
-          (now-queue_last_frame_).toSec() <= queue_frame_max_age_)
+          (now-queue_last_frame_).toSec() <= queue_frame_max_age_) {
+        checkQueueReachability();
+        skipped = instance_queue_.newSkips(now.toSec());
         reserved = instance_queue_.reserve(sort_classes_, now.toSec(), target);
+        remaining = observation_ready_.load() && unreachable_frames_ >= queue_empty_min_frames_ &&
+                    (queue_last_frame_-unreachable_since_).toSec() >= queue_empty_confirmation_;
+      }
       empty = emptyObservation(now);
     }
+    for (const auto& item : skipped) {
+      const auto& s=item.sample;
+      const double z=table_z_+(item.unreachable_stage=="PREGRASP" ? pregrasp_height_ : lift_min_height_);
+      ROS_WARN_STREAM("Skipping unreachable " << s.category << " #" << item.id << " at " << item.unreachable_stage);
+      experimentEvent("target_skipped", item.unreachable_stage, s.category, "unreachable", 0, 0, 0,
+          [&](std::ostream& out) {
+            out << ",\"reason\":\"outside_vertical_reach\",\"frame_id\":\"" << detail::jsonEscape(target_frame_)
+                << "\",\"target_x\":" << s.x+grasp_offset_x_ << ",\"target_y\":" << s.y+grasp_offset_y_
+                << ",\"target_z\":" << z;
+          }, item.id);
+    }
+    if (!skipped.empty()) publishInstanceQueue();
     if (reserved) {
       setQueueVisionPhase(QueueVisionPhase::APPROACH);
       observation_ready_.store(false);
@@ -579,6 +627,12 @@ bool SortingTask::continuousSortingOperation()
       publishState(State::DETECTING, "next cached instance");
       deadline = ros::WallTime::now() + ros::WallDuration(target_cache_fallback_delay_);
       continue;
+    }
+    if (remaining) {
+      unreachable_remaining_ = true;
+      experimentEvent("queue_remaining", "observation", "only unreachable targets remain", "partial");
+      // Stay at observation. Do not issue the empty-table return motion.
+      return true;
     }
     if (empty.confirmed) {
       observation_ready_.store(false);

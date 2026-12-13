@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import numpy as np
@@ -81,6 +82,14 @@ class UltralyticsYoloNode:
             for name in self.paths:
                 self.get_model(name)
             self.compare_service = rospy.Service("~compare", CompareDetections, self.compare)
+            self.workers = ThreadPoolExecutor(max_workers=2)
+            self.parallel_service = rospy.Service("~compare_parallel", CompareDetections,
+                                                  lambda req: self.compare(req, parallel=True))
+            self.stats_service = rospy.Service("~compare_stats", CompareDetections,
+                                                lambda req: self.compare(req, render=False))
+            self.parallel_stats_service = rospy.Service(
+                "~compare_parallel_stats", CompareDetections,
+                lambda req: self.compare(req, parallel=True, render=False))
             return
         self.model = self.get_model(self.active_model)
 
@@ -133,7 +142,13 @@ class UltralyticsYoloNode:
         except Exception as error:
             return SetDetectionModelResponse(False, str(error))
 
-    def compare(self, request):
+    def timed_predict(self, name, image):
+        model = self.models[name]
+        begin = time.monotonic()
+        result = self.predict(model, image)
+        return result, (time.monotonic() - begin) * 1000
+
+    def compare(self, request, parallel=False, render=True):
         try:
             image = image_message_to_bgr(request.image)
             response = CompareDetectionsResponse(success=True)
@@ -142,28 +157,39 @@ class UltralyticsYoloNode:
                 if self.compare_count % 2:
                     order.reverse()
                 self.compare_count += 1
-                timings = {}
                 for name in order:
                     model = self.get_model(name)
                     shape = (name, image.shape)
                     if shape not in self.warmed:
                         self.predict(model, image)
                         self.warmed.add(shape)
-                    begin = time.monotonic()
-                    result = self.predict(model, image)
-                    timings[name] = (time.monotonic() - begin) * 1000
+                begin = time.monotonic()
+                if parallel:
+                    jobs = {name: self.workers.submit(self.timed_predict, name, image) for name in order}
+                    # Both predictors must be idle before releasing the lock, even on error.
+                    wait(jobs.values())
+                    results = {name: job.result() for name, job in jobs.items()}
+                else:
+                    results = {name: self.timed_predict(name, image) for name in order}
+                pair_ms = (time.monotonic() - begin) * 1000
+                timings = {}
+                for name, (result, timings_ms) in results.items():
+                    timings[name] = timings_ms
                     output = YoloDetectionArray(header=request.image.header)
                     self._append_detections(output, result)
                     setattr(response, name, output)
-                    boxes = result.obb if result.obb is not None else result.boxes
-                    visible = result[boxes.conf >= self.display_confidence] if boxes is not None else result
-                    setattr(response, name + "_image", bgr_to_image_message(visible.plot(), request.image))
+                    if render:
+                        boxes = result.obb if result.obb is not None else result.boxes
+                        visible = result[boxes.conf >= self.display_confidence] if boxes is not None else result
+                        setattr(response, name + "_image", bgr_to_image_message(visible.plot(), request.image))
             response.metadata_json = json.dumps({
                 "models": self.metadata, "order": order, "inference_ms": timings,
+                "pair_ms": pair_ms, "render": render,
                 "display_confidence": self.display_confidence,
                 "settings": {"confidence": self.confidence, "nms_iou": self.iou,
                              "image_size": self.image_size, "rect": self.rect,
-                             "device": self.device, "max_detections": self.max_detections},
+                             "device": self.device, "max_detections": self.max_detections,
+                             **({"parallel": True} if parallel else {})},
             }, allow_nan=False)
             return response
         except Exception as error:

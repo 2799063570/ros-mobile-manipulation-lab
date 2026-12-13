@@ -20,6 +20,14 @@ def resolve(name, *args):
 
 @unittest.skipIf(roslaunch is None, 'ROS1 roslaunch is not installed')
 class LaunchGraphTest(unittest.TestCase):
+    def test_static_can_check_has_no_motion_nodes(self):
+        config = resolve('check_can_position.launch')
+        self.assertEqual({node.name for node in config.nodes},
+                         {'realsense2_camera_manager','realsense2_camera','eye_to_hand_calibration_tf',
+                          'ultralytics_yolo','grasp_geometry','check_can_position'})
+        self.assertEqual(config.params['/grasp_geometry/object_height_source'].value, 'bounded_depth')
+        self.assertEqual(config.params['/grasp_geometry/height_mode'].value, 'depth')
+
     def test_aruco_launch_only_starts_read_only_collector(self):
         config = resolve('validate_handeye.launch', 'output_dir:=/tmp/handeye_launch_check')
         self.assertEqual([(n.package, n.type) for n in config.nodes],

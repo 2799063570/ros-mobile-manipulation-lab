@@ -164,6 +164,7 @@ class RosBridge(QObject):
                 self._put(cell={key: rospy.get_param(self.task_node + '/' + key, None)
                                 for key in ('sort_classes', 'table_center', 'table_size',
                                             'continuous_sorting', 'target_frame')})
+                self._put(review_dir=rospy.get_param('/thesis_experiment_recorder/output_dir', ''))
                 self._discover_planners()
             except Exception:
                 self._put(services=set(), detector_switch_available=False)

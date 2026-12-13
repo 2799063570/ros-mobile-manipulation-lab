@@ -139,6 +139,27 @@ def sample_quintic(time, coefficients, samples):
     return q, v, a
 
 
+def spline_polyline_deviation_bound(payload):
+    """Bound distance in joint space from each spline segment to its waypoint chord."""
+    import numpy as np
+
+    positions, velocities, accelerations = (np.asarray([row[field] for row in payload])
+                                             for field in (1, 2, 3))
+    dt = np.diff([row[0] for row in payload])[:, None] / 1e9
+    start, end = positions[:-1], positions[1:]
+    # The quintic lies in the convex hull of its Bézier control points. Distance
+    # to a line segment is convex, so the four interior points bound deviation.
+    v0, v1 = velocities[:-1] * dt, velocities[1:] * dt
+    a0, a1 = accelerations[:-1] * dt**2, accelerations[1:] * dt**2
+    offsets = np.stack((v0 / 5, 2 * v0 / 5 + a0 / 20,
+                        end - start - 2 * v1 / 5 + a1 / 20, end - start - v1 / 5), axis=1)
+    chord = end - start
+    length_squared = np.sum(chord**2, axis=1)
+    progress = np.einsum('ijk,ik->ij', offsets, chord) / np.where(length_squared > 0., length_squared, 1.)[:, None]
+    nearest = progress.clip(0., 1.)[:, :, None] * chord[:, None, :]
+    return float(np.max(np.linalg.norm(offsets - nearest, axis=2)))
+
+
 def tracking_timing_candidates(trajectory, robot_description, velocity_limits, acceleration_limits):
     """Yield fixed-duration clocks ordered by the strength of time redistribution."""
     import numpy as np
@@ -154,6 +175,8 @@ def tracking_timing_candidates(trajectory, robot_description, velocity_limits, a
     energy = np.mean(squared, axis=1)
     if np.max(energy) == 0:
         return
+    speed = np.stack((np.max(np.abs(v), axis=1), np.sqrt(squared[1])))
+    peak = np.max(speed, axis=1)
     # For a fixed duration and a small tracking delay, the integrated squared
     # error scales with squared speed. Normalize joint and TCP costs independently.
     normalized = squared / np.maximum(energy[:, None], 1e-12)
@@ -183,10 +206,18 @@ def tracking_timing_candidates(trajectory, robot_description, velocity_limits, a
     q[0], q[-1] = source[0][1], source[-1][1]
     v[[0, -1]] = a[[0, -1]] = 0.
     initial_jerk = spline_jerk_rms(trajectory)
-    for scale in (1., .75, .5, .25):
-        strength = scale * min(1., .4 / bound)
-        energy_new = np.mean(squared / (1. + strength * deviation), axis=1)
+    # A rest-to-rest quintic already minimizes integrated squared jerk for a
+    # straight move. Flattening its speed trades some jerk for smaller tracking
+    # error. Keep a relative budget independent of the comparison trajectory.
+    jerk_budget = 4. * initial_jerk
+    for max_change in (.9, .8, .7, .65, .6, .55, .5, .4, .3, .2, .1):
+        strength = max_change / max(bound, .4)
+        sample_rate = 1. + strength * deviation
+        energy_new = np.mean(squared / sample_rate, axis=1)
         if np.any(energy_new > energy * (1. + 1e-8)) or np.all(energy_new >= energy * .998):
+            continue
+        peak_new = np.max(speed / sample_rate, axis=1)
+        if np.any(peak_new > peak * (1. + 1e-8)):
             continue
         change = strength * weights
         time_new = samples + duration * (np.sin(phases) @ (change / frequency))
@@ -218,7 +249,12 @@ def tracking_timing_candidates(trajectory, robot_description, velocity_limits, a
                                             accelerations=acceleration.tolist(), effort=[],
                                             time_from_start=dict(secs=secs, nsecs=nsecs)))
         jerk = spline_jerk_rms(candidate)
-        if jerk > initial_jerk * 1.20:
+        if jerk > jerk_budget:
+            continue
+        # Spend the extra jerk budget only when both the RMS and peak costs
+        # show a material benefit in joint space or at the TCP.
+        if jerk > 1.2 * initial_jerk and (np.all(energy_new >= energy * .98**2) or
+                                         np.all(peak_new >= peak * .95)):
             continue
         mapped_midpoints = midpoints + duration * (np.sin(midpoint_phases) @ (change / frequency))
         mapped, _, _ = sample_quintic(*quintic_spline(motion_payload(candidate)), mapped_midpoints)
@@ -229,6 +265,9 @@ def tracking_timing_candidates(trajectory, robot_description, velocity_limits, a
                               midpoint_deviation_max_rad=path_deviation,
                               joint_speed_rms_rad_s=[float(x) for x in np.sqrt([energy[0], energy_new[0]])],
                               tcp_speed_rms_mm_s=[float(x) for x in np.sqrt([energy[1], energy_new[1]])],
+                              joint_speed_peak_rad_s=[float(peak[0]), float(peak_new[0])],
+                              tcp_speed_peak_mm_s=[float(peak[1]), float(peak_new[1])],
+                              joint_jerk_rms_budget_rad_s3=jerk_budget,
                               joint_jerk_rms_rad_s3=[initial_jerk, jerk])
 
 

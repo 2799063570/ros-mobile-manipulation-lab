@@ -20,6 +20,7 @@
 #include <std_srvs/Trigger.h>
 #include <tf/transform_listener.h>
 #include <aubo_sorting_core/instance_queue.hpp>
+#include <aubo_sorting_core/reachability.hpp>
 #include <aubo_sorting_core/completion_counts.hpp>
 
 #include <atomic>
@@ -115,7 +116,8 @@ private:
   void experimentEvent(const std::string& kind, const std::string& stage,
                        const std::string& description, const std::string& status,
                        double elapsed = 0.0, std::uint64_t span = 0, std::uint64_t parent = 0,
-                       const std::function<void(std::ostream&)>& append_fields = {});
+                       const std::function<void(std::ostream&)>& append_fields = {},
+                       std::uint64_t event_instance = 0);
   bool pickAndPlaceImpl(const aubo_perception::DetectedObject& detected);
   bool planAndExecuteImpl(const std::string& description, double wrist1_limit);
   bool cartesianToImpl(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete);
@@ -373,6 +375,11 @@ private:
   std::thread operation_thread_;
   using ObjectQueue = InstanceQueue<aubo_perception::DetectedObject>;
   ObjectQueue instance_queue_;
+  VerticalReach vertical_reach_;
+  void checkQueueReachability();  // caller holds queue_mutex_
+  ros::WallTime unreachable_since_;
+  int unreachable_frames_{0};
+  bool unreachable_remaining_{false};  // motion worker only
   bool continuous_sorting_{true};
   double queue_frame_max_age_{1.0}, queue_empty_confirmation_{2.0}, queue_reserved_max_age_{30.0};
   double queue_place_exclusion_radius_{0.08}, queue_gripper_exclusion_radius_{0.10};

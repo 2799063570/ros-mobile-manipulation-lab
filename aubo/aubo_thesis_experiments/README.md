@@ -33,15 +33,80 @@ rosrun aubo_thesis_experiments analyze_detection.py ~/aubo_experiments/detection
 
 在原图上独立标注真值，文件名为 `<样本目录名>.txt`，类别顺序以实际标注 ID 为准。支持归一化 YOLO OBB（类别和四个顶点）和 YOLO XYWH（类别、中心点、宽高）。确认空场时保存空标签文件，缺少标签的样本仍保留在耗时统计中。报告输出每帧 CSV、算法汇总 CSV 和 JSON。有真值时另输出逐类 Precision、Recall、F1、AP50、AP50–95，匹配使用多边形 IoU 和一对一匹配。AP 受捕获时的最低置信度和最大框数限制。同一批数据使用相同模型及推理配置。
 
+#### 固定帧数，只统计
+
+重启检测节点和工作台后，在「目标检测对比」页选择「交替计时」或「双模型并发」，填写帧数（默认 300）。选择「相机定帧统计」缓存接下来的 N 帧原始 RGB，或「视频前 N 帧统计」读取文件开头 N 帧。源视频过短、相机断流、时间戳重复或倒退会报错。640×480 的 RGB 原图每 300 帧约占 264 MiB，程序在预计用量超过空闲内存一半时停止采集。
+
+收满后自动退订相机或关闭视频。两个模型先对第一帧额外预热 3 轮，再对整批同帧预测。首次遇到新分辨率时检测节点还会自行预热。交替计时逐帧轮换模型先后顺序，适合比较独立耗时。并发模式测共享硬件下的表现。预测服务只返回检测框和元数据，界面只刷新进度和数字。相机原图在统计后释放，无视频、标注图或逐帧 JSON。需要留图复核时请事先录制原视频并用同一文件比较。MJPG 视频经过有损压缩，和相机原图是不同输入。
+
+默认每批在保存目录下新建 `stats_*`，从同一份预测按 0.25 和 0.60 分别筛选。只在批次完成后写出 `summary.json`。
+
+| 文件 | 内容 |
+|---|---|
+| `frames.csv` | 每帧 × 两模型 × 两阈值，各一行。按阈值分组统计，避免重复计数。相机保存源时间戳，视频按帧号和标称帧率生成相对时间。 |
+| `detections.csv` | 每个原始预测框一行，保留推理最低置信度以上的结果，可复算其他阈值。 |
+| `models.csv` | 每模型每阈值一行。各类框数、出现帧数、三类各一框帧数、同一类多个框的帧数、平均置信度、耗时均值、中位数与 P95。多框是否为误检要对照实物。 |
+| `summary.json` | 权重、推理配置、序号跳变次数、采集或解码、预热、含 ROS 通信的整批预测和总耗时。单模型计时覆盖一次 `model.predict` 调用。双模型耗时以同帧两个调用完成为准。 |
+
+#### 选择是否保存和离线绘图
+
+「目标检测对比」默认勾选「自动保存定帧及视频对比结果」。取消勾选后，结果写入临时目录。完成后点「查看本批图表」预览，需要保留时回检测页点「保存本批数据…」并选择目录。该按钮保存最近完成的一批，请在开始下一批前补存。正常关闭工作台会清除临时结果。主动录制的源视频和时间戳始终保存在指定目录，单帧仍由「保存本帧」控制。
+
+「视觉数据绘图」可直接读取历史批次，也可单独启动，无需 ROS master、相机和检测服务。
+
+```bash
+source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
+rosrun aubo_thesis_experiments experiment_workbench.py --vision-plots
+```
+
+默认搜索 `~/aubo_experiments/detection`。可在 `--vision-plots` 后加批次目录，或在页面选择目录并点「读取数据」。选 CSV 或 JSON 时读取其所在目录的 `frames.csv` 和可用的 `summary.json`。切换批次、置信度阈值和图表即可预览，点「保存图片…」才导出 PNG（600 dpi）、PDF 或 SVG。图片和数据分别保存。
+
+按模型和阈值分别计算，每个类别都以本批全部帧为分母，包含零框帧。同一帧出现三瓶时，瓶类的三框区间增加一帧。普通批次可查看各类框数分布、逐帧框数、预测耗时及平均置信度。空检测帧的置信度留空。若批次还含配套的 `evaluation/reference.csv` 和 `evaluation/frames.csv`，可查看每帧匹配件数、逐件匹配率、漏检与多检联合分布。整帧全对要求每件参考物体均匹配且没有多余框。更换摆放后需重新建立逐件参考和匹配记录。
+
+有逐件标注时，图上自动列出每类参考件数。没有逐件标注时，如果整批场景的实物数量固定，可在「每帧应有数量」分别填写瓶、罐、盒的数量，没有的类别填 0。点「应用数量」只刷新当前预览，三项都留空可查看原始分布。点「保存参考数」在本批目录写入 `reference_counts.json`，下次读取时自动恢复。临时批次需回检测页保存本批数据。切换置信度阈值共用同一组数量。
+
+分布图左侧列出每类应有数量，描边标出与该数量相符的色块，右侧给出帧占比及相符帧数／总帧数。合并区间不描边，仍按原始数量算比例。「数量相符」只要求该类框数等于参考件数。「全部匹配」要求该类每件实物都匹配到一个框，允许额外的框。「该类全对」要求两者同时成立。
+
+「逐帧预测耗时」按单次 `model.predict` 调用统计均值和 P95，含预处理、网络推理和后处理。定帧批次的图下方列出各段用时，其中「预测含通信」包含两个模型及结果传输，「其他」包括汇总和写表。0.25 和 0.60 共用同一次预测。实机采集耗时取决于相机帧率，比较单模型速度时建议选择「交替计时」并核对设备，使用本机第一张显卡时给启动命令加上 `device:=0`。
+
+#### 视频录制与双模型逐帧对比
+
+重启上面的实验工作台和检测节点。在「目标检测对比」页选择「双模型并发」，点击「录制视频」，结束时点「结束录制并对比」。已有视频可直接「导入视频对比」，此时可用 `start_camera:=false`。建议先试录 10 秒，检查回放、磁盘空间和帧时间，再录正式场景。录制与推理分开进行，每帧只解码一次，两份结果到齐后才读下一帧。点「中止对比」会保留部分文件，完成的批次才有 `summary.json`。
+
+建议一段 60 秒的预实验按每段 10 秒安排空场、单件轮换、多件分散、同类近邻、局部遮挡、撤去遮挡。另记实际切换帧号，重复实验更换布局。统计独立样本数时按摆放或片段分组，同一物体连续出现的帧高度相关。
+
+保存目录默认是 `~/aubo_experiments/detection`，每次录制和对比分别建新子目录。
+
+| 文件 | 用途 |
+|---|---|
+| `recording_*/source.avi`、`timestamps.csv`、`recording.json` | 未画框的 MJPG 视频、逐帧相机源时间戳和序号、录制队列溢出数。检查序号和时间间隔判断其他丢帧。 |
+| `video_*/comparison.avi` | 左 YOLO11n-OBB，右 GC-YOLO，叠加源帧号、框数和预测耗时。 |
+| `frames.csv`、`models.csv` | 每帧每模型一行及每模型汇总。默认统计 ≥ 0.25 的框、分类型数量、置信度和耗时。空检测帧的平均置信度留空。累计框数包含跨帧重复出现的物体。 |
+| `detections.csv`、`captures/frame_*/capture.json` | 逐框原始预测，默认最低置信度 0.001。中心和宽高用像素，角度用弧度。 |
+| `summary.json` | 源视频路径、帧率、权重哈希、推理配置、均值、中位数、P95、双模型处理帧率。 |
+| `samples/frame_*.png` | 约每秒保存一张解码后的原图，用于独立标注。 |
+
+帧号从 0 开始。录制按 D435i 默认 30 FPS 封装，导入使用视频标称帧率，`time_s` 为帧号除以标称帧率。实测时间以录制时的 `timestamps.csv` 为准。录制只含 RGB，三维定位另录深度和 TF。双模型并发时共享硬件，`pair_fps` 由双模型预测平均耗时换算，计时排除预热、解码、绘图、ROS 传输和保存。测单模型耗时可选择「交替计时」重新导入原视频。两种模式分开报告。
+
+在 `samples` 中放置与原图同名的 YOLO OBB 标签，空场用空文件。将下例目录换成本次输出目录。仅有标签的帧参与精度统计。将 0.25 改为 0.60 并更换输出目录可复算实机阈值下的指标。
+
+```bash
+V=~/aubo_experiments/detection/video_实际编号
+rosrun aubo_thesis_experiments analyze_detection.py "$V/captures" \
+  --labels "$V/samples" --classes bottle can box --confidence 0.25 --iou 0.50 \
+  --output "$V/report_025"
+```
+
 ### 2. 盒子障碍与配对规划
 
 实机规划需要 MoveIt 和原生 NSG 后端。如果尚未启动实机 ROS 工位，可在第一个终端启动规划所需的节点。
 
 ```bash
 source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
-roslaunch aubo_thesis_experiments sorting_comparison_real.launch \
-  start_task:=false start_perception:=false start_camera:=false start_gripper:=false rqt:=false
+roslaunch aubo_thesis_experiments sorting_comparison_real.launch planning_only:=true
 ```
+
+`planning_only:=true` 启动机械臂、MoveIt、NSG 后端、场景和 RViz，默认关闭分拣任务、感知、相机、夹爪和 rqt。分拣 RViz 配置的手动规划速度和加速度倍率初值均为 0.70。复测 0.90／0.70 时，在 RViz 把速度调到 0.90 后重新规划。
 
 在另一个已加载相同工作空间、使用同一个 `ROS_MASTER_URI` 的终端运行工作台。若实机工位已启动，可直接从这一步开始。用 `rosservice info /get_planning_scene` 检查当前终端是否连到了 MoveIt。
 
@@ -68,15 +133,17 @@ roslaunch aubo_thesis_experiments experiment_workbench.launch \
 
 实验二默认速度比例为 0.50、加速度比例为 0.40，两种规划器使用相同请求值。工作台分别时间化两条路径，再用两条运动段中较长的时长作为共同目标，统一起步过渡。时间拉伸保留关节路点，并相应降低速度和加速度。两条轨迹均通过碰撞及动力学复核后才可执行。「计划执行」显示统一后的指令时长。通过「调整配对执行时长」可指定共同执行时长下限，另生成一组配对。已统一时长的配对以现有时长为最低值。命令行可用 `plan --common-duration` 或 `synchronize <配对目录> --minimum-duration 50 --output <新目录>`。新配对保留 `original_timing.json` 和 `execution_timing.json`，可核对原始时间和共同指令时长。旧轨迹及实测反馈保存在原导出目录里。
 
-排查实机跟踪滞后时，可在启动 `sorting_comparison_real.launch` 时加上 `record_motion:=true`，并用 `motion_bag_prefix` 指定记录前缀。采集包含关节目标与反馈、软件队列、MAC 水位及驱动诊断。驱动正常关闭后会写出硬件跟踪 CSV。先用相同路径和时长记录基线，再比较每次仅改变一项设置的复测。
+新配对中，若原生 NSG 的中间停点拉长了共同执行时长，工作台先尝试用 MoveIt 时间化连续通过路点。该方案保留 NSG 所有关节路点，将路点之间的样条偏离限制在关节空间 0.02 rad 内。候选必须缩短等时长，并通过原场景碰撞和动力学复核。采用该方案时，NSG 的原生指令另存到 `nsg/native_timing.json`。已有配对打开后可点「缩短并统一时长」，或用 `synchronize <配对目录> --shorten --output <新目录>` 重新计算，不继承上一组的共同执行时长下限。
+
+`sorting_comparison_real.launch` 默认录制运动数据。默认记录前缀为 `~/aubo_motion`，可通过 `motion_bag_prefix` 修改或通过 `record_motion:=false` 关闭。采集包含关节目标与反馈、软件队列、MAC 水位及驱动诊断。驱动正常关闭后会写出硬件跟踪 CSV。先用相同路径和时长记录基线，再比较每次仅改变一项设置的复测。
 
 实验实机入口的有效关节反馈年龄阈值默认为 300 ms，可用 `feedback_timeout:=0.20` 恢复 200 ms。该值在硬件节点启动时读取。过期仍锁定停流，诊断或发点 SDK 调用失败仍可触发停机。比较执行数据时记录阈值和反馈模式。
 
-对照主机端排队延迟时，可同时传入 `adaptive_jtc_queue:=true record_motion:=true`。启用后根据柜端已确认的水位和查询耗时调节主机待发队列上限。柜端估计余量低于 24 点时恢复 40 点上限。首次预装、柜端补点目标、5 ms 采样节拍和执行保护沿用原设置。用原配对的同一条时间化轨迹比较前后，核对 `jtc_queue_target_range_points`、路点排队时长、跟踪误差和柜端最低水位。
+实验实机入口默认启用自适应主机队列，根据柜端已确认的水位和查询耗时调节主机待发队列上限。柜端估计余量低于 24 点时恢复 40 点上限。首次预装、柜端补点目标、5 ms 采样节拍和执行保护沿用原设置。对照时可用 `adaptive_jtc_queue:=false`，让同一条时间化轨迹使用固定队列上限，核对 `jtc_queue_target_range_points`、路点排队时长、跟踪误差和柜端最低水位。
 
-启动工位时可用 `trajectory_jerk_limit:=10` 为六轴指定同一试验 jerk 限值，单位 rad/s³。默认使用 `ruckig_limits.yaml` 的 1.0/1.25 rad/s³。速度和加速度倍率仍按规划请求设置。改变 jerk 配置后重新规划并保存新配对，两个算法使用同一配置。各配对会保存当时的 `ruckig` 参数。
+实验实机入口的六轴试验 jerk 限值默认为 10 rad/s³。可用 `trajectory_jerk_limit:=yaml` 恢复 `ruckig_limits.yaml` 的 1.0/1.25 rad/s³。速度和加速度倍率仍按规划请求设置。改变 jerk 配置后重新规划并保存新配对，两个算法使用同一配置。各配对会保存当时的 `ruckig` 参数。
 
-统一时长后自动对 NSG 做跟踪时间化。以六轴和 TCP 的速度均方根为代理指标，给速度集中的运动段分配更多时间，同时在其他区段补回时间。共同指令时长、起步过渡、NSG 原关节路点和 RRT-Connect 的指令保持一致。候选须满足原请求的速度与加速度比例、样条偏差与 RMS jerk 条件，并通过冻结场景的碰撞与动力学复核。无合格候选时沿用基础的等时长轨迹，结果记在 `execution_timing.json` 的 `nsg_tracking_timing` 中。旧等时长配对可在「调整配对执行时长」填 0 生成应用新版时间化的配对。跟踪误差仍根据实机反馈计算，评估方法时把 NSG 的时间化开销单列。
+统一时长后自动重新分配 NSG 的运动时间。候选给速度集中的路段分配更多时间，在其他区段补回时间。排序优先尝试更强的时间重分配，并要求六轴和 TCP 的速度均方根与速度峰值均不升高。若 RMS jerk 超过基础等时长 NSG 轨迹的 1.2 倍，至少一项速度 RMS 需下降约 2%，且至少一项速度峰值需下降约 5%。RMS jerk 的上限为该基础轨迹的 4 倍。每个候选仍须遵循原请求的动力学约束，并通过冻结场景碰撞复核。共同指令时长和既有几何路径用于配对，RRT-Connect 使用统一后的原指令。结果写入 `execution_timing.json` 的 `nsg_tracking_timing`。已有等时长配对可在「调整配对执行时长」填 0 保存新版配对。跟踪误差由新一轮实机反馈计算。
 
 ### 3. 分拣算法组合
 
@@ -84,7 +151,7 @@ roslaunch aubo_thesis_experiments experiment_workbench.launch \
 roslaunch aubo_thesis_experiments sorting_comparison_real.launch
 ```
 
-在现有分拣 rqt 的「在线调参与算法」页，空闲时选择 YOLO11n-OBB 或 GC-YOLO，再选择 `ompl / RRTConnect` 或 `nsg / NSG-RRT-Connect`，点击「应用在线参数」。以服务器回读值为准，也可导出参数 YAML 保存本轮组合。检测切换后目标队列重新累积新模型观测。调好算法后按原流程回到观察位并开始分拣。入口默认速度、加速度比例均为 0.10，可通过 launch 参数覆盖。
+在分拣 RQt 顶部点「选择算法」，空闲时选择 YOLO11n-OBB 或 GC-YOLO，再选择 `ompl / RRTConnect` 或 `nsg / NSG-RRT-Connect`，点击「应用在线参数」。核对顶部服务器回读值，也可导出参数 YAML 保存本轮组合。检测切换后目标队列重新累积新模型观测。调好算法后按原流程回到观察位并开始分拣。入口默认速度、加速度比例均为 0.50，可通过 launch 参数覆盖。需要记录实验事件时使用下文的 `run_real_experiment.launch`。
 
 ## 第五章任务单入口
 
@@ -204,6 +271,15 @@ rosrun aubo_thesis_experiments make_experiment_matrix.py \
 
 ## 输出与统计
 
+日常实机试跑默认使用精简模式。下表列出两个模式的区别，后面的文件清单按完整模式说明。
+
+| 记录模式 | 保存内容 | 用途 |
+| --- | --- | --- |
+| `record_mode:=compact` | 任务配置与哈希、一次相机内参、算法及倍率变更、抓放尝试、阶段起止与耗时、失败、空场、停止响应、控制器结果 | 分拣过程回看、人工核对、成功率和阶段耗时绘图 |
+| `record_mode:=full` | 上述记录和逐帧检测、队列快照、关节反馈、轨迹、复核场景、机器人描述 | 目标跟踪、停止延迟、关节误差、轨迹复查和正式实验 |
+
+精简模式下，记录器不订阅高频明细。检测、队列和执行前复核仍按原配置工作。省略的明细无法事后恢复。人工核对结果由「结果核对与绘图」窗口另存到同目录的 `attempt_reviews.csv`。
+
 - `manifest.json`：任务参数、视觉权重SHA256和元数据；支持配置`~repositories`、`~hash_files`记录更多版本。机器人URDF、SRDF和MoveIt规划配置独立保存。
 - `events.jsonl`：对象尝试、嵌套阶段、进度和失败类别、空场确认或超时、停止服务响应、检测和关节误差。阶段耗时用单调时钟计算，ROS时间用于与传感器对齐。
 - `queue_snapshots.jsonl`：连续模式下的实例队列快照，保留编号、关联、遮挡、视觉阶段及空场窗口。空场窗口包含已经累计的有效空帧数、持续时间、最新有效帧年龄和上次重置原因。快照的 `confirmed` 表示当时满足门槛，`events.jsonl` 中 `empty_confirmation/confirmed` 表示任务线程真的选中了空场分支。
@@ -226,16 +302,18 @@ rosrun aubo_thesis_experiments evaluate_experiment.py events events.jsonl \
 
 ## 固定相机实机连续分拣
 
-`run_real_experiment.launch` 复用 `aubo_sorting` 的正式实机场景及其队列叠加配置，启用实验日志和被动记录器。启动后由面板操作员发起“前往观察位”和“开始队列分拣”。速度和记录路径需要显式提供：
+`run_real_experiment.launch` 复用 `aubo_sorting` 实机场景及队列配置，启动实机驱动、感知、夹爪、RQt、RViz 和实验记录器。启动后由面板操作员发起「前往观察位」和「开始队列分拣」。速度和加速度倍率默认均为 0.50。命令行显式传入的倍率优先，包括旧任务单中的 0.10。
 
 ```bash
-roslaunch aubo_thesis_experiments run_real_experiment.launch \
-  run_id:=E4-pilot-01 scene_id:=fixed_cell condition:=E4_pilot \
-  output_dir:=/absolute/new-directory model_path:=/absolute/GC-yolo.pt \
-  velocity_scaling:=0.10 acceleration_scaling:=0.10
+RUN="pilot_$(date +%Y%m%d_%H%M%S)"
+roslaunch aubo_thesis_experiments run_real_experiment.launch run_id:="$RUN"
 ```
 
-示例速度用于已有工位验收后的低速试跑。`start_robot`、`start_camera` 和 `start_gripper` 可分别设为 false 以复用对应节点，避免重复启动。记录目录必须是新目录。固定实机入口使用 `/camera` 和 Inspire 夹爪。普通条件及 S2 选择 RRTConnect，S4 默认选择当前工作空间常驻 GPU 的 Python NSG 后端。若已有经联调的 NSG 服务，可指定 `planning_service:=/thesis_experiment/nsg_plan` 和 `start_trajectory_auditor:=true`；实机运动前核对部署验收。
+`run_real_experiment.launch` 在 `E4_pilot` 且未指定 `chapter5_design` 时默认精简记录。需要完整数据时，在上面的命令末尾加 `record_mode:=full`。带任务单或其他实验条件默认保留完整记录。每次新启动使用不同的 `run_id`。
+
+默认试跑条件 `E4_pilot` 启用界面选择，初始为 GC-YOLO 和 RRTConnect，加载 OMPL、NSG 及轨迹复核服务。点「选择算法」即可设置检测模型、规划管线及具体算法，再点「应用在线参数」。核对面板顶部实际值后再开始本轮。任务单、外部规划服务和 S1–S4 条件默认沿用各自的启动配置。S1、S3 默认使用 YOLO11n-OBB，S2、S4 默认使用 GC-YOLO。
+
+记录目录默认是 `~/aubo_experiments/sorting/$RUN/jsonl`，每次启动使用新目录。`manifest.json` 记录启动配置和权重哈希，`algorithm_history.csv` 记录服务器首次回传以及检测模型、规划管线、算法或两项倍率的变更，时间为记录器收到消息的系统时间。外部规划服务需结合启动配置核对。复用已启动的组件时，可按需传入 `start_robot:=false`、`start_camera:=false` 或 `start_gripper:=false`。复用 MoveIt 时可选算法取决于该进程已加载的管线。
 
 目前反馈误差按全部反馈采样合并统计，区别于论文按轨迹先统计再平均。默认话题与本仓库控制器一致，可用`~feedback_topic`覆盖；没有反馈就输出空值，不能填零。
 

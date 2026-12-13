@@ -14,7 +14,9 @@ class ReservedObservationTest(unittest.TestCase):
         source = (CORE/'src/instance_tracking.cpp').read_text()
         begin = source.index('void SortingTask::processInstanceFrame(')
         end = source.index('  tf::StampedTransform source_to_target', begin)
-        body = source[begin:end] + '  ++processed;\n}\n'
+        reset = source[source.index('void SortingTask::resetEmptyObservation('):
+                       source.index('SortingTask::EmptyObservation SortingTask::emptyObservation(')]
+        body = reset + source[begin:end] + '  ++processed;\n}\n'
         fixture = r'''
 #include <ros/time.h>
 #include <atomic>
@@ -42,6 +44,9 @@ public:
   ros::WallTime queue_last_frame_,queue_last_source_frame_,queue_empty_since_,queue_occlusion_checked_at_;
   double queue_frame_max_age_{1};
   int queue_empty_frames_{7},processed{0};
+  int unreachable_frames_{3};
+  const char* queue_empty_last_reset_reason_{"initial"};
+  void resetEmptyObservation(const char*);
   bool queue_target_occluded_{false},occludes{true},missing_tf{false};
   int queue_occlusion_clear_frames_{3},queue_occlusion_clear_observations_{0};
   bool reservedTargetOccluded(const aubo_perception::DetectedObjectArray&) {
@@ -63,7 +68,7 @@ int main() {
   SortingTask hidden;hidden.processInstanceFrame(frame());
   assert(hidden.processed==0 && hidden.queue_target_occluded_);
   assert(!hidden.queue_last_source_frame_.isZero() && hidden.queue_last_frame_.isZero());
-  assert(hidden.queue_empty_frames_==0);
+  assert(hidden.queue_empty_frames_==0 && hidden.unreachable_frames_==0);
   hidden.occludes=false;
   auto clear1=frame();clear1.observation_valid=true;hidden.processInstanceFrame(clear1);
   auto clear2=frame();clear2.observation_valid=true;hidden.processInstanceFrame(clear2);
@@ -128,7 +133,7 @@ class SortingTask {
 public:
   enum class QueueVisionPhase {DISABLED,COLLECT,APPROACH,MASKED};
   bool continuous_sorting_{true}, queue_target_occluded_{true};
-  std::uint64_t active_instance_id_{1};
+  std::atomic<std::uint64_t> active_instance_id_{1};
   std::mutex queue_mutex_;
   ObjectQueue instance_queue_;
   double queue_reserved_max_age_{120},queue_frame_max_age_{1};

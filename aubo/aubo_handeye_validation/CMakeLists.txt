@@ -28,6 +28,7 @@ target_link_libraries(handeye_verify_panel ${catkin_LIBRARIES} Qt5::Widgets)
 
 catkin_install_python(PROGRAMS
   scripts/validate_handeye.py
+  scripts/check_can_position.py
   scripts/handeye_yolo_verify.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

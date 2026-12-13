@@ -1,0 +1,34 @@
+<launch>
+  <!-- Camera and perception only. No robot driver, MoveIt or gripper. -->
+  <arg name="table_z" default="0.00285"/>
+  <arg name="target_class" default="can"/>
+  <arg name="output_dir" default="$(env HOME)/aubo_experiments/position_check"/>
+  <arg name="start_camera" default="true"/>
+  <arg name="start_perception" default="true"/>
+  <include if="$(arg start_camera)" file="$(find aubo_ros_control)/launch/eye_to_hand_camera_real.launch">
+    <arg name="camera_name" value="camera"/>
+    <arg name="enable_pointcloud" value="false"/>
+  </include>
+  <group if="$(arg start_perception)">
+    <include file="$(find aubo_perception)/launch/grasp_perception.launch">
+      <arg name="camera_mount" value="eye_to_hand"/>
+      <arg name="camera_namespace" value="/camera"/>
+      <arg name="detector" value="yolo"/>
+      <arg name="task_mode" value="sorting"/>
+      <arg name="height_mode" value="depth"/>
+      <arg name="table_z" value="$(arg table_z)"/>
+      <arg name="object_height" value="0.065"/>
+      <arg name="config" value="$(find aubo_handeye_validation)/config/handeye_perception.yaml"/>
+    </include>
+    <param name="grasp_geometry/object_height_source" value="bounded_depth"/>
+    <param name="grasp_geometry/minimum_object_height" value="0.005"/>
+    <param name="grasp_geometry/maximum_object_height" value="0.30"/>
+    <param name="grasp_geometry/minimum_probability" value="0.60"/>
+  </group>
+  <node pkg="aubo_handeye_validation" type="check_can_position.py" name="check_can_position"
+        output="screen" required="true">
+    <param name="table_z" value="$(arg table_z)"/>
+    <param name="target_class" value="$(arg target_class)"/>
+    <param name="output_dir" value="$(arg output_dir)"/>
+  </node>
+</launch>

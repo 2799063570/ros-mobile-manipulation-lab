@@ -26,8 +26,9 @@ from nsg_rrt_minimal.srv import ValidateTrajectory
 
 from aubo_thesis_experiments.paired_joints import (
     DEFAULT_ACCELERATION_SCALE, DEFAULT_VELOCITY_SCALE, JOINTS, METHODS,
-    controller_payload, duration_ns, execution_duration, export_feedback, last_return_source, ordered, read_json,
-    reverse_joint_trajectory, save_json, synchronize_joint_trajectories, tracking_timing_candidates,
+    controller_payload, duration_ns, execution_duration, export_feedback, last_return_source, motion_payload,
+    ordered, read_json, reverse_joint_trajectory, save_json, spline_polyline_deviation_bound,
+    synchronize_joint_trajectories, tracking_timing_candidates,
 )
 from aubo_thesis_experiments.ros_codec import to_dict
 from aubo_thesis_experiments.srv import PlanOnScene, RetimeOnScene, SnapshotScene
@@ -36,6 +37,7 @@ PREFIX = '/thesis_experiment/'
 CONTROLLER = '/aubo_i5/aubo_i5_controller/follow_joint_trajectory'
 ENDPOINT_TOLERANCE_RAD = 0.001
 RESET_TOLERANCE_RAD = 0.005
+MAX_RETIMED_PATH_DEVIATION_RAD = 0.02
 
 
 def service(name, service_type):
@@ -244,6 +246,45 @@ def audit_timing(method, request, scene, data):
     return dict(to_dict(collision), trajectory=data, dynamics_check=to_dict(dynamics))
 
 
+def continuous_nsg_timing(request, scene, candidates, minimum_duration_s):
+    """Try moving through native NSG knots before aligning the pair's clocks."""
+    base = candidates['nsg']['trajectory']
+    source = motion_payload(base['joint_trajectory'])
+    rrt = motion_payload(candidates['rrt_connect']['trajectory']['joint_trajectory'])
+    duration_ns_before = source[-1][0] - source[0][0]
+    lead_ns = max(500_000_000, source[0][0], rrt[0][0])
+    if (duration_ns_before <= max(rrt[-1][0] - rrt[0][0], round(minimum_duration_s * 1e9) - lead_ns) or
+            not any(all(abs(value) <= 1e-8 for field in point[2:4] for value in field)
+                    for point in source[1:-1])):
+        return candidates, None
+
+    started = time.monotonic()
+    outcome = {'applied': False, 'original_command_s': source[-1][0] / 1e9}
+    try:
+        retime = service('retime_on_scene', RetimeOnScene)
+        response = retime(request, scene, ros_message(RobotTrajectory, base), False)
+        if not response.success:
+            raise RuntimeError(response.reason)
+        data = to_dict(response)
+        timed = motion_payload(data['trajectory']['joint_trajectory'])
+        if [point[1] for point in timed] != [point[1] for point in source]:
+            raise ValueError('continuous timing changed the NSG waypoints')
+        deviation = spline_polyline_deviation_bound(timed)
+        if deviation > MAX_RETIMED_PATH_DEVIATION_RAD:
+            raise ValueError(f'continuous spline may deviate by {deviation:.4f} rad')
+        new_lead_ns = max(500_000_000, timed[0][0], rrt[0][0])
+        if new_lead_ns + timed[-1][0] - timed[0][0] >= lead_ns + duration_ns_before:
+            raise ValueError('continuous timing did not shorten the trajectory')
+        outcome.update(applied=True, retimed_command_s=timed[-1][0] / 1e9,
+                       polyline_deviation_bound_rad=deviation)
+        return dict(candidates, nsg=data), outcome
+    except (ValueError, RuntimeError, rospy.ROSException, rospy.ServiceException) as error:
+        outcome['reason'] = str(error)
+        return candidates, outcome
+    finally:
+        outcome['wall_s'] = time.monotonic() - started
+
+
 def optimize_nsg_timing(aligned, request, scene, config):
     trajectory = aligned['nsg']['trajectory']
     limits = config['robot_description_planning'].get('joint_limits', {})
@@ -267,22 +308,38 @@ def optimize_nsg_timing(aligned, request, scene, config):
     return aligned, outcome
 
 
-def write_pair_timing(root, statuses, candidates, request, scene, synchronize, config, minimum_duration_s=0.):
+def write_pair_timing(root, statuses, candidates, request, scene, synchronize, config, minimum_duration_s=0.,
+                      *, shorten=False, previous_continuous=None):
     if synchronize:
-        for method, original in candidates.items():
-            save_json(root / method / 'original_timing.json', original)
+        originals = candidates
         try:
             if set(candidates) != set(METHODS):
                 raise RuntimeError('common timing requires two valid trajectories')
+            timed, continuous = candidates, previous_continuous
+            if shorten and statuses['nsg'].get('timing_policy') == 'native_nsg' and not (
+                    continuous and continuous['applied']):
+                timed, continuous = continuous_nsg_timing(request, scene, candidates, minimum_duration_s)
             started = time.monotonic()
-            aligned, duration = common_timing(request, scene, candidates, minimum_duration_s)
+            try:
+                aligned, duration = common_timing(request, scene, timed, minimum_duration_s)
+            except (ValueError, RuntimeError) as error:
+                if timed is candidates:
+                    raise
+                continuous.update(applied=False, reason=str(error))
+                timed = candidates
+                aligned, duration = common_timing(request, scene, timed, minimum_duration_s)
             common_wall_s = time.monotonic() - started
+            if timed is not candidates:
+                save_json(root / 'nsg' / 'native_timing.json', candidates['nsg'])
+            originals = timed
             started = time.monotonic()
             aligned, tracking = optimize_nsg_timing(aligned, request, scene, config)
             tracking['wall_s'] = time.monotonic() - started
-            save_json(root / 'execution_timing.json', {'policy': 'common_duration', 'command_duration_s': duration,
-                                                      'minimum_duration_s': minimum_duration_s,
-                                                      'nsg_tracking_timing': tracking})
+            policy = {'policy': 'common_duration', 'command_duration_s': duration,
+                      'minimum_duration_s': minimum_duration_s, 'nsg_tracking_timing': tracking}
+            if continuous is not None:
+                policy['nsg_continuous_timing'] = continuous
+            save_json(root / 'execution_timing.json', policy)
             for method in METHODS:
                 statuses[method]['common_timing_and_audit_wall_s'] = common_wall_s
             candidates = aligned
@@ -291,6 +348,8 @@ def write_pair_timing(root, statuses, candidates, request, scene, synchronize, c
             for status in statuses.values():
                 status['ready'] = False
                 status.setdefault('error', str(error))
+        for method, original in originals.items():
+            save_json(root / method / 'original_timing.json', original)
     for method, status in statuses.items():
         directory = root / method
         if method in candidates:
@@ -385,7 +444,8 @@ def plan(args):
         except (ValueError, RuntimeError, rospy.ROSException, rospy.ServiceException) as error:
             status['error'] = str(error)
         statuses[method] = status
-    ready = write_pair_timing(args.output, statuses, candidates, request, frozen.scene, args.common_duration, config)
+    ready = write_pair_timing(args.output, statuses, candidates, request, frozen.scene, args.common_duration, config,
+                             shorten=True)
     return 0 if ready else 2
 
 
@@ -398,7 +458,8 @@ def synchronize(args):
     timing_policy = args.pair / 'execution_timing.json'
     previous = read_json(timing_policy) if timing_policy.is_file() else None
     previous_duration = max(execution_duration(previous, method) for method in METHODS) if previous else 0.
-    minimum_duration = max(args.minimum_duration, previous_duration)
+    minimum_duration = args.minimum_duration if args.shorten else max(args.minimum_duration, previous_duration)
+    continuous = previous.get('nsg_continuous_timing') if previous else None
     ready = read_json(args.pair / 'planning_status.json')
     candidates, statuses = {}, {}
     for method in METHODS:
@@ -426,8 +487,11 @@ def synchronize(args):
             (target / method).mkdir()
             for name in ('plan.json', 'planned_waypoints.csv'):
                 shutil.copy2(args.pair / method / name, target / method / name)
+        if continuous and continuous['applied']:
+            shutil.copy2(args.pair / 'nsg' / 'native_timing.json', target / 'nsg' / 'native_timing.json')
         if not write_pair_timing(target, statuses, candidates, request, scene,
-                                 True, pair['robot_config'], minimum_duration):
+                                 True, pair['robot_config'], minimum_duration, shorten=args.shorten,
+                                 previous_continuous=continuous):
             raise RuntimeError(' / '.join(f'{name}: {status["error"]}' for name, status in statuses.items()
                                           if not status['ready']))
         target.rename(args.output)
@@ -619,6 +683,8 @@ def main():
     sync_parser.add_argument('--output', type=Path, required=True)
     sync_parser.add_argument('--minimum-duration', type=float, default=0.,
                              help='Minimum common command duration in seconds')
+    sync_parser.add_argument('--shorten', action='store_true',
+                             help='Recompute the shortest audited common time without the previous duration floor')
     execute_parser = commands.add_parser('execute', help='request real motion for one saved candidate')
     execute_parser.add_argument('pair', type=Path)
     execute_parser.add_argument('method', choices=METHODS)

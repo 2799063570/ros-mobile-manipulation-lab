@@ -1,5 +1,6 @@
 """不加载模型权重，验证输入模式、离线时间戳及 OBB 元数据。"""
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +17,26 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 class InputTest(unittest.TestCase):
+    def test_statistics_omits_both_annotation_images(self):
+        node = module.UltralyticsYoloNode.__new__(module.UltralyticsYoloNode)
+        node.inference_lock = module.threading.Lock()
+        node.paths = node.models = {'gc_yolo': Mock(), 'yolo11n': Mock()}
+        node.compare_count, node.warmed = 0, set()
+        node.metadata, node.display_confidence, node.confidence = {}, .25, .001
+        node.iou, node.image_size, node.rect, node.device, node.max_detections = .7, 640, True, 'cpu', 100
+        result = NS(obb=None, boxes=None, plot=Mock(side_effect=AssertionError('unexpected rendering')))
+        node.predict = Mock(return_value=result)
+        image = module.bgr_to_image_message(np.zeros((8, 10, 3), np.uint8), module.Image())
+        with module.ThreadPoolExecutor(max_workers=2) as node.workers:
+            for parallel in (False, True):
+                response = node.compare(NS(image=image), parallel=parallel, render=False)
+                self.assertTrue(response.success, response.message)
+                self.assertFalse(json.loads(response.metadata_json)['render'])
+                self.assertFalse(response.gc_yolo_image.data or response.yolo11n_image.data)
+                self.assertEqual(response.gc_yolo.header, image.header)
+                self.assertEqual(response.yolo11n.header, image.header)
+        result.plot.assert_not_called()
+
     def test_empty_image_dimensions_are_rejected(self):
         for width, height in ((0, 8), (10, 0), (0, 0)):
             with self.subTest(width=width, height=height):

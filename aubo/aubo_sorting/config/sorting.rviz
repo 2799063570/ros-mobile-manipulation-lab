@@ -143,7 +143,7 @@ Visualization Manager:
       Enabled: true
       Name: 读取实验终点
       Value: true
-    - Acceleration_Scaling_Factor: 1
+    - Acceleration_Scaling_Factor: 0.7
       Class: moveit_rviz_plugin/MotionPlanning
       Enabled: true
       JointsTab_Use_Radians: true
@@ -349,7 +349,7 @@ Visualization Manager:
         Show Robot Collision: false
         Show Robot Visual: true
       Value: true
-      Velocity_Scaling_Factor: 1
+      Velocity_Scaling_Factor: 0.7
     - Class: rviz/Image
       Enabled: true
       Image Topic: /sorting/debug_image

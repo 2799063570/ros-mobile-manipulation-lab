@@ -19,7 +19,7 @@ template<class Payload> class InstanceQueue
 public:
   // 候选：等待多帧确认；就绪：允许分配；预留：正在执行抓取；
   // 完成：短暂保留以屏蔽残留画面；复核：执行失败，不能直接再次分配。
-  enum class Status { CANDIDATE, READY, RESERVED, DONE, REVIEW };
+  enum class Status { CANDIDATE, READY, RESERVED, DONE, REVIEW, UNREACHABLE };
   // 单帧观测。eligible 表示几何条件允许抓取；payload 保存业务层原始检测结果。
   struct Sample
   {
@@ -37,6 +37,8 @@ public:
     std::uint64_t id{0};
     Sample sample;
     Status status{Status::CANDIDATE};
+    std::string unreachable_stage;
+    bool skip_reported{false};
     unsigned observations{0};
     double last_seen{0}, changed_at{0}, sampled_at{0};
     bool disturbed{false};
@@ -86,6 +88,7 @@ public:
       case Status::RESERVED: return "reserved";
       case Status::DONE: return "done";
       case Status::REVIEW: return "review";
+      case Status::UNREACHABLE: return "unreachable";
     }
     return "review";
   }
@@ -104,7 +107,9 @@ public:
   }
   // 处理一帧观测：清理过期轨迹、去重、一对一关联、更新确认状态并加入新目标。
   // now 与其他时间参数必须使用同一种时钟。
-  void update(const std::vector<Sample>& input, double now)
+  // Return the number of unique observations, including any that did not
+  // fit in the tracker. Duplicate boxes must not keep an all-skipped run alive.
+  std::size_t update(const std::vector<Sample>& input, double now)
   {
     // 预留中的目标即使暂时被遮挡，也由执行流程决定何时结束。
     for (auto it = tracks_.begin(); it != tracks_.end();) {
@@ -240,7 +245,43 @@ public:
       tracks_[track.id] = track;
     }
     mergeTracks(now);
+    return samples.size();
   }
+  // Recheck filtered positions after association and before reservation.
+  // An unreachable upper object still physically blocks the object below it.
+  template<class Check> void checkReachability(Check check) {
+    for (auto& entry : tracks_) {
+      auto& t = entry.second;
+      if (t.status!=Status::READY && t.status!=Status::UNREACHABLE) continue;
+      t.unreachable_stage = check(t.sample);
+      t.status = t.unreachable_stage.empty() ? Status::READY : Status::UNREACHABLE;
+    }
+  }
+
+  std::vector<Track> newSkips(double now) {
+    std::vector<Track> skipped;
+    for (auto& entry : tracks_) {
+      auto& t = entry.second;
+      if (t.status!=Status::UNREACHABLE || t.skip_reported ||
+          now-t.last_seen>max_age || now-t.sampled_at>max_age) continue;
+      t.skip_reported = true;
+      skipped.push_back(t);
+    }
+    return skipped;
+  }
+
+  bool onlyUnreachable(double frame, std::size_t observed) const {
+    if (!observed) return false;
+    std::size_t skipped = 0;
+    for (const auto& entry : tracks_) {
+      const auto& t=entry.second;
+      if (t.last_seen!=frame) continue;
+      if (t.status!=Status::UNREACHABLE) return false;
+      ++skipped;
+    }
+    return skipped==observed;
+  }
+
   // Top-first: reject covered objects, then confidence within the highest band.
   // FIFO remains the default for other cells. ID breaks confidence ties.
   bool reserve(const std::vector<std::string>& categories, double now, Track& result)

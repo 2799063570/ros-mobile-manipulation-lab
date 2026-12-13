@@ -1,4 +1,5 @@
 #include <aubo_sorting_core/instance_queue.hpp>
+#include <aubo_sorting_core/reachability.hpp>
 #include <gtest/gtest.h>
 #include <limits>
 
@@ -428,6 +429,67 @@ TEST(InstanceQueue, MergingCannotEraseAQuarantineFaultFromTheActiveReservation)
   EXPECT_EQ(q.tracks().size(),1u);
   EXPECT_FALSE(q.executionValid(active.id,1.7));
   EXPECT_EQ(q.tracks().at(active.id).sample.category,"can");
+}
+
+TEST(InstanceQueue, SkipsUnreachableBeforeRankingAndKeepsTracking)
+{
+  aubo_sorting_core::VerticalReach r;
+  EXPECT_FALSE(r.outside(-.107198,-.866227,.20285));
+  r.shoulder_z=.122; r.lateral=.1215; r.arm=.784; r.wrist=.1025; r.tool=.214; r.margin=.0041;
+  const auto check=[&](const Queue::Sample& s) -> std::string {
+    if (r.outside(s.x,s.y,.20285)) return "PREGRASP";
+    if (r.outside(s.x,s.y,.25285)) return "LIFT";
+    return "";
+  };
+  Queue q;
+  q.selection_policy="top_first";
+  auto far=object(-.107198,"can"), near=object(-.0353,"can");
+  far.y=-.866227; far.confidence=.99;
+  near.y=-.583; near.confidence=.75;
+  confirm(q,{far,near});
+  q.checkReachability(check);
+  auto rejected=q.newSkips(1.4);
+  ASSERT_EQ(rejected.size(),1u);
+  EXPECT_EQ(rejected.front().unreachable_stage,"PREGRASP");
+  EXPECT_FALSE(q.onlyUnreachable(1.4,2));
+  Queue::Track chosen;
+  ASSERT_TRUE(q.reserve({"can"},1.5,chosen));
+  EXPECT_DOUBLE_EQ(chosen.sample.y,near.y);
+  q.finish(chosen.id,true,1.6);
+  for (int i=0;i<25;++i) {
+    double now=1.7+.1*i;
+    const auto observed=q.update({far,far},now);
+    EXPECT_EQ(observed,1u);
+    q.checkReachability(check);
+    EXPECT_TRUE(q.newSkips(now).empty());
+    EXPECT_TRUE(q.onlyUnreachable(now,observed));
+    EXPECT_FALSE(q.onlyUnreachable(now,0));
+    EXPECT_FALSE(q.reserve({"can"},now,chosen));
+  }
+  q.invalidate();
+  confirm(q,{far},5);
+  q.checkReachability(check);
+  EXPECT_TRUE(q.newSkips(5.4).empty());
+  // A changed offset / repositioned target is evaluated again.
+  q.checkReachability([](const Queue::Sample&){return "";});
+  ASSERT_TRUE(q.reserve({"can"},5.5,chosen));
+  EXPECT_EQ(chosen.id,rejected.front().id);
+  EXPECT_TRUE(r.outside(.83,0,.25285));
+  EXPECT_FALSE(r.outside(.83,0,.20285));
+}
+
+TEST(InstanceQueue, UnreachableUpperTargetStillBlocksLowerTarget)
+{
+  Queue q;
+  q.selection_policy="top_first";
+  auto upper=object(.5,"can"), lower=object(.52,"box");
+  upper.surface_z=.15; lower.surface_z=.08;
+  confirm(q,{upper,lower});
+  q.checkReachability([](const Queue::Sample& s){return s.category=="can" ? "LIFT" : "";});
+  ASSERT_EQ(q.newSkips(1.45).size(),1u);
+  Queue::Track t;
+  EXPECT_FALSE(q.reserve({"can","box"},1.5,t));
+  EXPECT_FALSE(q.onlyUnreachable(1.4,2));
 }
 
 int main(int argc, char** argv)

@@ -6,22 +6,24 @@
   <arg name="robot_ip" default="192.168.1.2"/>
   <arg name="start_robot" default="true"/>
   <arg name="start_nsg_backend" default="$(arg start_robot)"/>
-  <arg name="start_camera" default="true"/>
-  <arg name="start_gripper" default="true"/>
-  <arg name="start_perception" default="true"/>
-  <arg name="start_task" default="true"/>
+  <arg name="planning_only" default="false" doc="Default the camera, gripper, perception, sorting task and rqt to off"/>
+  <arg name="start_camera" default="$(eval not arg('planning_only'))"/>
+  <arg name="start_gripper" default="$(eval not arg('planning_only'))"/>
+  <arg name="start_perception" default="$(eval not arg('planning_only'))"/>
+  <arg name="start_task" default="$(eval not arg('planning_only'))"/>
   <arg name="rviz" default="true"/>
-  <arg name="rqt" default="true"/>
+  <arg name="rqt" default="$(eval not arg('planning_only'))"/>
   <arg name="nsg_device" default="cuda"/>
-  <arg name="velocity_scaling" default="0.10"/>
-  <arg name="acceleration_scaling" default="0.10"/>
+  <arg name="velocity_scaling" default="0.50"/>
+  <arg name="acceleration_scaling" default="0.50"/>
   <arg name="feedback_timeout" default="0.30" doc="Maximum age of valid joint feedback in seconds"/>
-  <arg name="adaptive_jtc_queue" default="false" doc="Adjust software lookahead from confirmed cabinet buffer depth"/>
-  <arg name="trajectory_jerk_limit" default="" doc="Experimental per-joint jerk limit override in rad/s^3"/>
+  <arg name="adaptive_jtc_queue" default="true" doc="Adjust software lookahead from confirmed cabinet buffer depth"/>
+  <arg name="trajectory_jerk_limit" default="10" doc="Per-joint trial jerk limit in rad/s^3 or 'yaml' for the MoveIt limits"/>
   <arg name="record_motion" default="false"/>
   <arg name="motion_bag_prefix" default="$(env HOME)/aubo_motion"/>
   <arg name="motion_trace_capacity" default="120000"/>
   <include file="$(find aubo_sorting)/launch/scenarios/eye_to_hand_can_sorting_real.launch" pass_all_args="true">
     <arg name="use_nsg" value="true"/>
+    <arg name="trajectory_jerk_limit" value="$(eval '' if arg('trajectory_jerk_limit') == 'yaml' else arg('trajectory_jerk_limit'))"/>
   </include>
 </launch>

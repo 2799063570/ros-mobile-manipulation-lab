@@ -8,7 +8,7 @@ import shutil
 import signal
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Lock, Thread
 from uuid import uuid4
 from xmlrpc.client import Error as XmlRpcError, ServerProxy, Transport
 
@@ -17,10 +17,10 @@ from moveit_msgs.msg import DisplayTrajectory, RobotState, RobotTrajectory
 from python_qt_binding.QtCore import QProcess, QTimer, Qt, Signal
 from python_qt_binding.QtGui import QImage, QPixmap
 from python_qt_binding.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSizePolicy,
-    QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 import rosgraph
 import roslib.packages
@@ -29,11 +29,13 @@ from sensor_msgs.msg import Image
 from tf import TransformListener
 from visualization_msgs.msg import MarkerArray
 
-from aubo_perception.image_codec import image_message_to_bgr
+from aubo_perception.image_codec import bgr_to_image_message, image_message_to_bgr
 from aubo_perception.srv import CompareDetections
 from .box_editor import BOX_PREVIEW_TOPIC, BoxView, preview_markers
 from .box_scene import apply_boxes, box_document, read_boxes
 from .detection_experiment import MODELS, save_capture
+from .video_experiment import camera_messages, compare_video, fixed_statistics, record_camera, video_messages
+from . import vision_plots
 from .paired_joints import (
     DEFAULT_ACCELERATION_SCALE, DEFAULT_PLOT_WIDTH_MM, DEFAULT_VELOCITY_SCALE, JOINTS, METHODS,
     PLOT_FILES, PLOT_HEIGHTS_MM, PLOT_MAX_HEIGHT_MM, PLOT_TYPES, PLOT_WIDTH_RANGE_MM, available_runs,
@@ -47,6 +49,8 @@ PLANNERS = {'nsg': 'NSG-RRT-Connect', 'rrt_connect': 'RRT-Connect'}
 PAIRED_SERVICES = {'/thesis_experiment/' + name
                    for name in ('snapshot_scene', 'nsg_native_on_scene', 'rrt_on_scene', 'retime_on_scene')}
 RVIZ_GOAL_SERVICE = '/thesis_experiment/read_rviz_goal'
+# Matplotlib uses shared font and style state, even with separate Agg canvases.
+PLOT_LOCK = Lock()
 
 
 class MasterTransport(Transport):
@@ -161,8 +165,15 @@ class ResultImage(QLabel):
 
 
 class DetectionTab(ExperimentTab):
-    def __init__(self):
+    plot_requested = Signal(object)
+    recording_frame = Signal(object, int, int)
+    comparison_frame = Signal(object, int, int)
+    stats_progress = Signal(str)
+
+    def __init__(self, workspace=None):
         super().__init__()
+        self.cache = TemporaryDirectory(prefix='vision-', dir=workspace)
+        self.batch = None
         self.last = None
         self.camera_topic = rospy.get_param('~image_topic', '/camera/color/image_raw')
         self.service = rospy.get_param('~comparison_service', '/thesis_detection/compare')
@@ -174,8 +185,43 @@ class DetectionTab(ExperimentTab):
         actions = QHBoxLayout()
         self.capture_button = button('捕获一帧并比较', self.capture, actions)
         self.save_button = button('保存本帧', self.save, actions)
+        self.stop = Event()
+        self.video_action = None
+        self.recording_frame.connect(self.preview_recording)
+        self.comparison_frame.connect(self.preview_comparison)
+        self.record_button = button('录制视频', self.record, actions)
+        self.open_button = button('导入视频对比', self.open_video, actions)
+        self.mode = combo({'parallel': '双模型并发', 'serial': '交替计时'})
+        actions.addWidget(self.mode)
+        self.stop_button = button('停止', lambda: self.stop.set(), actions)
         actions.addStretch()
         self.layout.addLayout(actions)
+        stats = QHBoxLayout()
+        stats.addWidget(QLabel('只统计，不渲染'))
+        self.frame_count = QSpinBox()
+        self.frame_count.setRange(1, 100000)
+        self.frame_count.setValue(300)
+        self.frame_count.setSuffix(' 帧')
+        stats.addWidget(self.frame_count)
+        self.batch_camera = button('相机定帧统计', lambda: self.statistics(), stats)
+        self.batch_file = button('视频前 N 帧统计', lambda: self.open_video(True), stats)
+        stats.addWidget(QLabel('使用上方运行模式 · 同时统计 0.25 和 0.60'))
+        stats.addStretch()
+        self.layout.addLayout(stats)
+        storage = QHBoxLayout()
+        self.keep = QCheckBox('自动保存定帧及视频对比结果')
+        self.keep.setChecked(True)
+        self.keep.setToolTip('取消后使用临时目录，关闭工作台时清除。录制的源视频仍保存在指定目录。')
+        storage.addWidget(self.keep)
+        self.save_data = button('保存本批数据…', self.persist_batch, storage)
+        self.view_data = button('查看本批图表', lambda: self.plot_requested.emit(self.batch), storage)
+        self.retention = QLabel()
+        self.keep.toggled.connect(self.show_retention)
+        self.show_retention()
+        storage.addWidget(self.retention)
+        storage.addStretch()
+        self.layout.addLayout(storage)
+        self.stats_progress.connect(self.status.setText)
         images = QHBoxLayout()
         self.views, self.details = {}, {}
         for name, label in MODELS.items():
@@ -194,7 +240,43 @@ class DetectionTab(ExperimentTab):
 
     def update_controls(self):
         self.capture_button.setEnabled(not self.busy)
+        self.mode.setEnabled(not self.busy)
+        self.record_button.setEnabled(not self.busy)
+        self.open_button.setEnabled(not self.busy)
+        for control in (self.frame_count, self.batch_camera, self.batch_file):
+            control.setEnabled(not self.busy)
+        if not self.busy:
+            self.video_action = None
+        self.stop_button.setEnabled(self.video_action is not None)
+        self.stop_button.setText(self.video_action or '停止')
+        self.directory.setEnabled(not self.busy)
         self.save_button.setEnabled(self.last is not None and not self.busy)
+        self.keep.setEnabled(not self.busy)
+        self.view_data.setEnabled(self.batch is not None and not self.busy)
+        self.save_data.setEnabled(self.batch is not None and self.batch.parent == Path(self.cache.name)
+                                  and not self.busy)
+
+    def show_retention(self):
+        self.retention.setText('' if self.keep.isChecked() else '临时结果关闭后清除，录制的源视频仍保留')
+
+    def result_folder(self, prefix):
+        root = self.directory.value() if self.keep.isChecked() else Path(self.cache.name)
+        return root / (prefix + '_' + uuid4().hex[:10])
+
+    def finished_batch(self, folder):
+        self.batch = folder
+        self.update_controls()
+        if folder.parent == Path(self.cache.name):
+            return '临时结果 · 可查看图表或保存本批数据，关闭后清除'
+        return '已保存到 ' + str(folder)
+
+    def persist_batch(self):
+        selected = QFileDialog.getExistingDirectory(self, '选择保存位置，将新建批次目录',
+                                                    self.directory.path.text())
+        if selected:
+            source = self.batch
+            self.run(lambda: vision_plots.save_batch(source, Path(selected)),
+                     lambda path: self.status.setText(self.finished_batch(path)), '正在保存本批数据…')
 
     def capture(self):
         def compare():
@@ -202,27 +284,161 @@ class DetectionTab(ExperimentTab):
             message = rospy.wait_for_message(self.camera_topic, Image, timeout=5)
             if message.header.stamp.is_zero() or not 0 <= (rospy.Time.now() - message.header.stamp).to_sec() <= 1:
                 raise ValueError('相机图像时间戳无效或超过 1 秒')
-            result = rospy.ServiceProxy(self.service, CompareDetections)(message)
-            if not result.success:
-                raise RuntimeError(result.message)
-            images = {'original': image_message_to_bgr(message)}
-            predictions = {}
-            for method in MODELS:
-                detected = getattr(result, method)
-                annotated = getattr(result, method + '_image')
-                if detected.header != message.header or annotated.header != message.header:
-                    raise ValueError('返回图像或预测的时间戳与捕获帧不一致')
-                images[method] = image_message_to_bgr(annotated)
-                predictions[method] = [to_dict(item) for item in detected.detections]
-            return dict(schema_version=1, camera_topic=self.camera_topic, header=to_dict(message.header),
-                        width=message.width, height=message.height, predictions=predictions,
-                        metadata=json.loads(result.metadata_json)), images
+            return self.compare_message(rospy.ServiceProxy(self.service, CompareDetections), message)
         self.last = None
         for method, view in self.views.items():
             view.image = None
             view.clear()
             self.details[method].clear()
         self.run(compare, self.show_result, '正在捕获同一帧并运行两个模型…')
+
+    def compare_message(self, client, message, render=True):
+        result = client(message)
+        if not result.success:
+            raise RuntimeError(result.message)
+        images = {'original': image_message_to_bgr(message)} if render else {}
+        predictions = {}
+        for method in MODELS:
+            detected = getattr(result, method)
+            if detected.header != message.header:
+                raise ValueError('预测的时间戳与捕获帧不一致')
+            if render:
+                annotated = getattr(result, method + '_image')
+                if annotated.header != message.header:
+                    raise ValueError('返回图像的时间戳与捕获帧不一致')
+                images[method] = image_message_to_bgr(annotated)
+            predictions[method] = [to_dict(item) for item in detected.detections]
+        # rospy.Time inherits its slots, so generic message conversion misses the stamp.
+        header = to_dict(message.header)
+        stamp = message.header.stamp
+        header['stamp'] = dict(secs=stamp.secs, nsecs=stamp.nsecs)
+        return dict(schema_version=1, camera_topic=self.camera_topic, header=header,
+                    width=message.width, height=message.height, predictions=predictions,
+                    metadata=json.loads(result.metadata_json)), images
+
+    def record(self):
+        try:
+            folder = self.directory.value() / ('recording_' + uuid4().hex[:10])
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self.stop.clear()
+        self.last = None
+        self.video_action = '结束录制并对比'
+        for key in MODELS:
+            self.views[key].image = None
+            self.views[key].clear()
+            self.details[key].clear()
+
+        def recorded(info):
+            path, count, dropped = info
+            self.compare_file(path, f'已录制 {count} 帧，队列溢出 {dropped} 帧。')
+
+        self.run(lambda: record_camera(folder, self.camera_topic, self.stop, self.recording_frame.emit),
+                 recorded, '等待相机图像…')
+
+    def preview_recording(self, image, count, dropped):
+        self.views['yolo11n'].show_image(image)
+        self.details['yolo11n'].setText('相机原图')
+        self.status.setText(f'正在录制原视频 · {count} 帧 · 队列溢出 {dropped} 帧')
+
+    def open_video(self, stats_only=False):
+        path, _ = QFileDialog.getOpenFileName(self, '选择原视频', str(Path.home()),
+                                              '视频 (*.mp4 *.avi *.mkv *.mov);;所有文件 (*)')
+        if path:
+            if stats_only:
+                self.statistics(Path(path))
+            else:
+                self.compare_file(Path(path))
+
+    def statistics(self, path=None):
+        try:
+            folder = self.result_folder('stats')
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self.last = None
+        self.stop.clear()
+        self.video_action = '中止统计'
+        count = self.frame_count.value()
+        parallel = self.mode.currentData() == 'parallel'
+        service = self.service + ('_parallel_stats' if parallel else '_stats')
+        for key, view in self.views.items():
+            view.image = None
+            view.setText('等待统计结果')
+            self.details[key].clear()
+
+        def process():
+            rospy.wait_for_service(service, timeout=10)
+            client = rospy.ServiceProxy(service, CompareDetections, persistent=True)
+            try:
+                source = video_messages(path) if path else camera_messages(self.camera_topic, self.stop)
+                return fixed_statistics(folder, path or self.camera_topic, source, count,
+                                        lambda msg: self.compare_message(client, msg, render=False)[0],
+                                        self.stop, self.stats_progress.emit)
+            finally:
+                client.close()
+
+        def done(report):
+            for method in MODELS:
+                low, high = [r for r in report['models'] if r['model'] == method]
+                self.views[method].setText('\n\n'.join(
+                    '阈值 {:.2f} · 共 {} 帧\n瓶 {} 帧    罐 {} 帧    盒 {} 帧\n'
+                    '三类各一框 {} 帧    同类多框 {} 帧'.format(
+                        r['threshold'], count, r['bottle_frames'], r['can_frames'], r['box_frames'],
+                        r['one_each_frames'], r['multiple_same_class_frames']) for r in (low, high)))
+                self.details[method].setText('均值 {:.2f} ms · 中位数 {:.2f} ms · P95 {:.2f} ms'.format(
+                    low['mean_ms'], low['median_ms'], low['p95_ms']))
+            self.status.setText('采集 {:.2f} s · 预热 {:.2f} s · 预测含通信 {:.2f} s · 合计 {:.2f} s · '
+                                '序号跳变 {} 次 · {}'.format(
+                                    report['capture_s'], report['warmup_s'], report['prediction_wall_s'],
+                                    report['total_s'], report['sequence_breaks'], self.finished_batch(folder)))
+
+        self.run(process, done, '正在连接无渲染统计服务…')
+
+    def compare_file(self, path, prefix=''):
+        try:
+            folder = self.result_folder('video')
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self.last = None
+        self.stop.clear()
+        self.video_action = '中止对比'
+        service = self.service + ('_parallel' if self.mode.currentData() == 'parallel' else '')
+
+        def process():
+            rospy.wait_for_service(service, timeout=10)
+            client = rospy.ServiceProxy(service, CompareDetections, persistent=True)
+
+            def predict(image, index, seconds):
+                source = Image()
+                source.header.seq = index
+                source.header.frame_id = 'offline_video'
+                source.header.stamp = rospy.Time.from_sec(seconds)
+                record, images = self.compare_message(client, bgr_to_image_message(image, source))
+                record.pop('camera_topic')
+                return record, images
+
+            try:
+                return compare_video(path, folder, predict, self.stop, self.comparison_frame.emit)
+            finally:
+                client.close()
+
+        def done(report):
+            for row in report['models']:
+                self.details[row['model']].setText(
+                    "累计 {} 框 · 均值 {:.1f} ms · P95 {:.1f} ms".format(
+                        row['detections'], row['mean_ms'], row['p95_ms']))
+            self.status.setText(prefix + "已完成 {} 帧 · 双模型平均 {:.1f} ms/帧 · {}".format(
+                report['frames'], report['pair_mean_ms'], self.finished_batch(folder)))
+
+        self.run(process, done, prefix + '正在对比 ' + str(path))
+
+    def preview_comparison(self, retained, count, expected):
+        self.show_result(retained)
+        self.last = None
+        self.status.setText(f'双模型同帧对比 · {count} / {expected or "?"} 帧')
 
     def show_result(self, retained):
         self.last = retained
@@ -383,6 +599,7 @@ class PlanningTab(ExperimentTab):
         commands = QHBoxLayout()
         self.cancel_button = button('请求停止执行', self.cancel, commands)
         self.synchronize_button = button('调整配对执行时长', self.synchronize, commands)
+        self.shorten_button = button('缩短并统一时长', self.shorten_pair, commands)
         self.layout.addLayout(commands)
         self.layout.addWidget(self.status)
         self.status.setText('测量并摆放实物盒子后同步场景。空表应用后可做无实验盒子的对照。')
@@ -459,6 +676,7 @@ class PlanningTab(ExperimentTab):
         can_adjust = (idle and self.pair is not None and all(self.ready.get(method) for method in METHODS)
                       and (motion_services | {'/nsg/validate_trajectory'}) <= self.services)
         self.synchronize_button.setEnabled(can_adjust)
+        self.shorten_button.setEnabled(can_adjust)
         self.export_button.setEnabled(idle and self.pair is not None)
         self.cancel_button.setEnabled(self.operation == 'execute' and self.busy
                                       and self.process.state() == QProcess.Running)
@@ -670,9 +888,16 @@ class PlanningTab(ExperimentTab):
                     line += ' · 计划执行 {:.3f} s'.format(stats['command_duration_s'])
                 if policy.get('policy') == 'common_duration':
                     line += '（统一时长）'
+                    continuous = policy.get('nsg_continuous_timing', {})
+                    if method == 'nsg' and continuous.get('applied'):
+                        line += ' · 连续通过时间化 {:.3f} → {:.3f} s'.format(
+                            continuous['original_command_s'], continuous['retimed_command_s'])
                     tracking = policy.get('nsg_tracking_timing', {})
                     if method == 'nsg' and tracking:
-                        line += (' · 跟踪时间化' if tracking['applied'] else ' · 采用基础时间化')
+                        if tracking['applied']:
+                            line += ' · 跟踪时间化'
+                        elif not continuous.get('applied'):
+                            line += ' · 采用基础时间化'
                         if 'wall_s' in tracking:
                             line += ' · 调整与复核 {:.3f} s'.format(tracking['wall_s'])
                 elif policy.get('policy') == 'nsg_only_slowdown' and method == 'nsg':
@@ -728,17 +953,30 @@ class PlanningTab(ExperimentTab):
             self, '调整配对执行时长',
             f'共同执行时长下限（秒，0 为自动，当前基准 {baseline:.3f} s）', 0., 0., 1000., 3)
         if accepted:
-            target = self.workspace / ('pair-' + uuid4().hex)
+            self.retime_pair(duration)
 
-            def done(result):
-                code, output = result
-                if code:
-                    raise RuntimeError(output or '调整执行时长失败')
-                self.show_pair(target)
-                self.status.setText('已生成等时长的新配对。请回到共同起点后再执行。')
+    def shorten_pair(self):
+        self.retime_pair(0., shorten=True)
 
-            self.start_cli('synchronize', [self.pair, '--minimum-duration', duration, '--output', target],
-                           done, '正在统一时长、调整 NSG 时间分配并复核轨迹…')
+    def retime_pair(self, duration, shorten=False):
+        target = self.workspace / ('pair-' + uuid4().hex)
+        args = [self.pair, '--minimum-duration', duration, '--output', target]
+        if shorten:
+            args.append('--shorten')
+
+        def done(result):
+            code, output = result
+            if code:
+                raise RuntimeError(output or '调整执行时长失败')
+            self.show_pair(target)
+            policy = read_json(target / 'execution_timing.json')
+            message = '已生成等时长的新配对（{:.3f} s）。'.format(policy['command_duration_s'])
+            continuous = policy.get('nsg_continuous_timing', {})
+            if shorten and continuous and not continuous['applied']:
+                message += '连续通过方案未通过复核，已采用基础时间化。'
+            self.status.setText(message + '请回到共同起点后再执行。')
+
+        self.start_cli('synchronize', args, done, '正在统一时长、调整 NSG 时间分配并复核轨迹…')
 
     def preview(self):
         method = self.method.currentData()
@@ -1076,7 +1314,7 @@ class TrajectoryPlotTab(ExperimentTab):
                     metrics[method]['tcp_rms_mm'] = (sum(value**2 for value in distance) / len(distance))**.5
                     metrics[method]['tcp_peak_mm'] = max(distance)
             preview = BytesIO()
-            with joint_figure(data, kind=kind, width_mm=width_mm, height_mm=height_mm) as figure:
+            with PLOT_LOCK, joint_figure(data, kind=kind, width_mm=width_mm, height_mm=height_mm) as figure:
                 figure.savefig(preview, format='png', dpi=180)
             return data, preview.getvalue(), metrics, request, timing
 
@@ -1123,7 +1361,7 @@ class TrajectoryPlotTab(ExperimentTab):
         def write():
             with TemporaryDirectory(prefix='.joint-plot-', dir=path.parent) as temp:
                 output = Path(temp) / path.name
-                with joint_figure(data, kind=kind, width_mm=width_mm, height_mm=height_mm) as figure:
+                with PLOT_LOCK, joint_figure(data, kind=kind, width_mm=width_mm, height_mm=height_mm) as figure:
                     figure.savefig(output, format=fmt, dpi=300)
                 output.replace(path)
             return path
@@ -1131,22 +1369,312 @@ class TrajectoryPlotTab(ExperimentTab):
         self.run(write, lambda output: self.status.setText(f'已保存 {output}'), '正在保存轨迹图片…')
 
 
+class VisionPlotTab(ExperimentTab):
+    FORMATS = {'PNG (*.png)': 'png', 'PDF (*.pdf)': 'pdf', 'SVG (*.svg)': 'svg'}
+
+    def __init__(self, root, cache=None):
+        super().__init__()
+        self.cache = cache
+        self.records = {}
+        self.rendered = None
+        self.folder = None
+        self.directory = Directory(str(root))
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel('数据目录'))
+        bar.addWidget(self.directory, 1)
+        self.file_button = button('选 CSV / JSON…', self.choose_file, bar)
+        self.load_button = button('读取数据', self.read_directory, bar)
+        self.layout.addLayout(bar)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('批次'))
+        self.runs = QComboBox()
+        self.runs.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.runs.setMinimumContentsLength(16)
+        row.addWidget(self.runs, 1)
+        row.addWidget(QLabel('置信度'))
+        self.thresholds = QComboBox()
+        row.addWidget(self.thresholds)
+        row.addWidget(QLabel('图表'))
+        self.kinds = QComboBox()
+        self.kinds.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        row.addWidget(self.kinds)
+        self.draw_button = button('预览', self.plot, row)
+        self.export_button = button('保存图片…', self.export, row)
+        self.layout.addLayout(row)
+        self.target_bar = QWidget()
+        targets = QHBoxLayout(self.target_bar)
+        targets.setContentsMargins(0, 0, 0, 0)
+        targets.addWidget(QLabel('每帧应有数量'))
+        self.target_inputs = []
+        for label in vision_plots.LABELS.values():
+            targets.addWidget(QLabel(label))
+            field = QLineEdit()
+            field.setPlaceholderText('未填')
+            field.setFixedWidth(80)
+            field.setAccessibleName(label + '的实际数量')
+            field.textEdited.connect(self.targets_edited)
+            field.returnPressed.connect(self.plot)
+            self.target_inputs.append(field)
+            targets.addWidget(field)
+        self.apply_targets = button('应用数量', self.plot, targets)
+        self.save_targets = button('保存参考数', self.persist_targets, targets)
+        targets.addWidget(QLabel('仅适用于整批实物数量固定的场景'))
+        targets.addStretch()
+        self.layout.addWidget(self.target_bar)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(Qt.PlainText)
+        self.layout.addWidget(self.info)
+        self.preview = ResultImage()
+        self.layout.addWidget(self.preview, 1)
+        self.layout.addWidget(self.status)
+        self.directory.path.textChanged.connect(self.clear_directory)
+        self.directory.selected.connect(self.read_directory)
+        self.directory.path.returnPressed.connect(self.read_directory)
+        self.runs.currentIndexChanged.connect(self.read_run)
+        self.kinds.currentIndexChanged.connect(self.plot)
+        self.thresholds.currentIndexChanged.connect(self.plot)
+        self.clear_directory()
+
+    @staticmethod
+    def fill(selector, items):
+        previous = selector.blockSignals(True)
+        selector.clear()
+        for name, value in items:
+            selector.addItem(name, value)
+        selector.blockSignals(previous)
+
+    def update_controls(self):
+        for widget in (self.directory, self.load_button, self.file_button):
+            widget.setEnabled(not self.busy)
+        for selector in (self.runs, self.thresholds, self.kinds):
+            selector.setEnabled(not self.busy and selector.count() > 1)
+        self.draw_button.setEnabled(not self.busy and bool(self.records))
+        self.target_bar.setVisible(bool(self.records) and not next(iter(self.records.values()))['references'])
+        self.target_bar.setEnabled(not self.busy)
+        self.export_button.setEnabled(not self.busy and self.rendered is not None)
+
+    def clear_plot(self):
+        self.rendered = None
+        self.preview.image = None
+        self.preview.clear()
+        self.info.clear()
+
+    def clear_run(self):
+        self.clear_plot()
+        self.folder = None
+        self.records = {}
+        self.fill(self.kinds, [])
+        self.fill(self.thresholds, [])
+        self.update_controls()
+
+    def clear_directory(self):
+        self.fill(self.runs, [])
+        self.clear_run()
+        self.preview.setText('选择实验批次或读取上方目录，预览后可另存图片')
+        self.status.setText('支持定帧、视频和逐件评估数据。预览不会保存图片。')
+
+    def choose_file(self):
+        filename, _ = QFileDialog.getOpenFileName(
+            self, '选择实验文件，将读取同目录的 frames.csv', self.directory.path.text(),
+            '批次数据 (*.csv *.json)')
+        if filename:
+            self.open_batch(Path(filename).parent)
+
+    def open_batch(self, folder):
+        if self.busy:
+            return
+        self.directory.path.setText(str(folder))
+        self.read_directory()
+
+    def read_directory(self):
+        if self.busy:
+            return
+        self.clear_directory()
+        try:
+            root = self.directory.value()
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+
+        def done(paths):
+            def label(p):
+                return str(p.relative_to(root)) if root in p.parents else p.name
+            self.fill(self.runs, [(label(p), str(p)) for p in paths])
+            self.read_run()
+
+        self.run(lambda: vision_plots.batches(root), done, '正在查找视觉批次…')
+
+    def read_run(self):
+        self.clear_run()
+        if not self.runs.currentData():
+            return
+        folder = Path(self.runs.currentData())
+
+        def done(records):
+            self.folder = folder
+            self.records = records
+            first = next(iter(records.values()))
+            self.saved_targets = first.get('targets')
+            for field, count in zip(self.target_inputs, first.get('targets', [''] * len(self.target_inputs))):
+                field.setText(str(count))
+            self.fill(self.thresholds, [('未记录' if t is None else f'{t:.2f}', t) for t in records])
+            self.fill(self.kinds, [(name, key) for key, name in first['charts'].items()])
+            self.plot()
+
+        self.run(lambda: vision_plots.read_batch(folder), done, '正在核对逐帧记录…')
+
+    def targets_edited(self):
+        self.clear_plot()
+        self.preview.setText('填写瓶、罐、盒的实际数量，点「应用数量」刷新图表')
+        self.status.setText('没有的类别填 0。三项都留空可预览原始分布。')
+        self.update_controls()
+
+    def target_values(self):
+        text = [field.text().strip() for field in self.target_inputs]
+        if not any(text):
+            return None
+        if not all(s.isdecimal() and len(s) <= 5 for s in text):
+            raise ValueError('请填全三项，每项为 0 至 99999 的整数。没有的类别填 0。')
+        return [int(s) for s in text]
+
+    def persist_targets(self):
+        try:
+            counts = self.target_values()
+            if counts is None:
+                raise ValueError('请先填写实物数量。')
+            path = self.folder / vision_plots.COUNT_FILE
+            if path.exists() and QMessageBox.question(
+                    self, '保存参考数', '是否更新本批已保存的参考数量？',
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            vision_plots.save_targets(self.folder, counts)
+            self.saved_targets = counts
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
+            return
+        self.plot()
+
+    def plot(self):
+        if self.busy or not self.records:
+            return
+        data = self.records[self.thresholds.currentData()]
+        kind = self.kinds.currentData()
+        self.clear_plot()
+        if not data['references']:
+            try:
+                counts = self.target_values()
+            except ValueError as exc:
+                self.status.setText(str(exc))
+                self.update_controls()
+                return
+            for record in self.records.values():
+                if counts is None:
+                    record.pop('targets', None)
+                else:
+                    record['targets'] = counts
+
+        def draw():
+            buf = BytesIO()
+            with PLOT_LOCK:
+                vision_plots.render(data, kind, buf)
+            return buf.getvalue()
+
+        def done(png):
+            image = QImage.fromData(png)
+            if image.isNull():
+                raise RuntimeError('预览加载失败')
+            self.preview.show_qimage(image)
+            self.rendered = data, kind
+            items = []
+            for j, model in enumerate(MODELS.values()):
+                description = '{}    平均 {:.2f} 框/帧    {:.2f} ms/帧'.format(
+                    model, data['counts'][j].sum(axis=1).mean(), data['times'][j].mean())
+                if data['references']:
+                    exact = (data['hits'][j].all(axis=1) & (data['extra'][j] == 0)).sum()
+                    description += "    整帧全对 {}/{}".format(exact, data['n'])
+                items.append(description)
+            self.info.setText('     |     '.join(items))
+            if data['references']:
+                note = '已读取逐件参考和匹配结果'
+            elif 'targets' in data:
+                note = vision_plots.reference_label(data) + ' · 仅核对数量，未做逐件匹配'
+                note += ' · 参考数已保存到本批' if data['targets'] == self.saved_targets else ' · 参考数仅预览'
+            else:
+                note = '填写上方每帧应有数量，点「应用数量」查看相符帧数和占比'
+            if self.folder.parent == self.cache:
+                note += ' · 临时结果，可回检测页保存本批数据'
+            self.status.setText(note + ' · 图片尚未保存')
+            self.update_controls()
+
+        self.run(draw, done, '正在生成预览…')
+
+    def export(self):
+        if self.rendered is None:
+            return
+        data, kind = self.rendered
+        suffix = '' if data['threshold'] is None else '_%.2f' % data['threshold']
+        base = Path.home() if self.folder.parent == self.cache else self.folder
+        filename, selected = QFileDialog.getSaveFileName(
+            self, '保存预览图', str(base / (self.folder.name + '_' + kind + suffix.replace('.', '_'))),
+            ';;'.join(self.FORMATS))
+        if not filename:
+            return
+        path = Path(filename)
+        if not path.suffix:
+            path = path.with_suffix('.' + self.FORMATS.get(selected, 'png'))
+            if path.exists() and QMessageBox.question(
+                    self, '覆盖图片', f'是否覆盖 {path.name}？', QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No) != QMessageBox.Yes:
+                return
+        fmt = path.suffix.lower()[1:]
+        if fmt not in self.FORMATS.values():
+            self.status.setText('请选择 PNG、PDF 或 SVG 格式。')
+            return
+
+        def write():
+            with TemporaryDirectory(prefix='.vision-', dir=path.parent) as tmp:
+                output = Path(tmp) / path.name
+                with PLOT_LOCK:
+                    vision_plots.render(data, kind, output, fmt=fmt, dpi=600)
+                output.replace(path)
+            return path
+
+        self.run(write, lambda p: self.status.setText('图片已保存到 ' + str(p)), '正在导出图片…')
+
+    def closeEvent(self, event):
+        if self.busy:
+            event.ignore()
+        else:
+            event.accept()
+
+
 class Workbench(QTabWidget):
     def __init__(self, workspace):
         super().__init__()
-        self.setWindowTitle('AUBO 论文实验工作台')
-        self.detection = DetectionTab()
+        self.setWindowTitle('AUBO 论文实验工作台 · ' + rosgraph.get_master_uri())
+        self.detection = DetectionTab(workspace)
+        self.vision_plot = VisionPlotTab(self.detection.directory.path.text(), Path(self.detection.cache.name))
+        self.detection.plot_requested.connect(self.view_batch)
         self.planning = PlanningTab(workspace)
         self.trajectory_plot = TrajectoryPlotTab()
         self.addTab(self.detection, '目标检测对比')
+        self.addTab(self.vision_plot, '视觉数据绘图')
         self.addTab(self.planning, '障碍物配对规划')
         self.addTab(self.trajectory_plot, '轨迹可视化')
         if rospy.get_param('~planning_first', False):
             self.setCurrentWidget(self.planning)
         self.resize(1160, 820)
 
+    def view_batch(self, folder):
+        if self.vision_plot.busy:
+            self.detection.status.setText('绘图页仍在处理，请稍后再试。')
+            return
+        self.setCurrentWidget(self.vision_plot)
+        self.vision_plot.open_batch(folder)
+
     def closeEvent(self, event):
-        if self.detection.busy or self.planning.busy or self.trajectory_plot.busy:
+        if self.detection.busy or self.vision_plot.busy or self.planning.busy or self.trajectory_plot.busy:
             event.ignore()
         else:
             self.planning.box_preview_publisher.publish(preview_markers('', (), -1))
@@ -1154,11 +1682,24 @@ class Workbench(QTabWidget):
 
 
 def main():
+    if '--vision-plots' in sys.argv:
+        import argparse
+        parser = argparse.ArgumentParser(description='离线查看视觉实验数据')
+        parser.add_argument('--vision-plots', nargs='?', const='~/aubo_experiments/detection')
+        args = parser.parse_args(rospy.myargv()[1:])
+        app = QApplication([sys.argv[0]])
+        panel = VisionPlotTab(Path(args.vision_plots).expanduser())
+        panel.setWindowTitle('AUBO 视觉数据绘图')
+        panel.resize(1120, 780)
+        panel.show()
+        panel.read_directory()
+        return app.exec_()
     rospy.init_node('thesis_experiment_workbench', disable_signals=True)
     app = QApplication(rospy.myargv())
     with TemporaryDirectory(prefix='aubo-thesis-workbench-') as directory:
         window = Workbench(Path(directory))
         def shutdown(*_):
+            window.detection.stop.set()
             window.planning.cancel()
             if window.planning.process.state() != QProcess.NotRunning:
                 window.planning.process.finished.connect(app.quit)

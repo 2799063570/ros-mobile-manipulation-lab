@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 from aubo_thesis_experiments.paired_joints import (
     JOINTS, duration_ns, execution_duration, export_feedback, reverse_joint_trajectory, save_json, spline_jerk_rms,
+    spline_polyline_deviation_bound,
     synchronize_joint_trajectories, tcp_position_errors, tracking_timing_candidates, trajectory_metrics,
 )
 
@@ -150,6 +151,32 @@ class PairedFeedbackTest(unittest.TestCase):
             self.assertLess(optimized, baseline)
         self.assertLess(metrics['midpoint_deviation_max_rad'], 1e-7)
         self.assertFalse(any(tracking_timing_candidates(path, model, [.001] * 6, [1.] * 6)))
+
+    def test_tracking_clock_reduces_straight_move_peak_with_bounded_jerk(self):
+        path = {'joint_names': JOINTS, 'points': [
+            dict(positions=[q, 0., 0., 0., 0., 0.], velocities=[0.] * 6,
+                 accelerations=[0.] * 6, effort=[], time_from_start=stamp(t, 500_000_000))
+            for t, q in ((0, 0.), (30, 3.))
+        ]}
+        timed, metrics = next(tracking_timing_candidates(path, tcp_test_model(), [.25] * 6, [.2] * 6))
+        self.assertEqual(timed['points'][0], path['points'][0])
+        self.assertEqual(timed['points'][-1], path['points'][-1])
+        peak_before, peak_after = metrics['joint_speed_peak_rad_s']
+        self.assertLess(peak_after, .8 * peak_before)
+        rms_before, rms_after = metrics['joint_speed_rms_rad_s']
+        self.assertLess(rms_after, .92 * rms_before)
+        jerk_before, jerk_after = metrics['joint_jerk_rms_rad_s3']
+        self.assertAlmostEqual(jerk_after, spline_jerk_rms(timed))
+        self.assertLessEqual(jerk_after, 4. * jerk_before)
+
+    def test_polyline_bound_detects_transverse_motion_between_waypoints(self):
+        zero = (0.,) * len(JOINTS)
+        end = (1.,) + zero[1:]
+        self.assertEqual(spline_polyline_deviation_bound([
+            (0, zero, zero, zero, ()), (1_000_000_000, end, zero, zero, ())]), 0.)
+        transverse = (0., .15) + zero[2:]
+        self.assertAlmostEqual(spline_polyline_deviation_bound([
+            (0, zero, zero, zero, ()), (1_000_000_000, end, transverse, zero, ())]), .06)
 
     def test_previous_nonuniform_duration_policy_can_still_be_loaded(self):
         policy = {'policy': 'nsg_only_slowdown', 'method_duration_s': {'nsg': 3., 'rrt_connect': 2.5}}

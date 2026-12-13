@@ -10,7 +10,7 @@ STATES = {
 }
 IDLE_STATES = frozenset(('IDLE', 'READY', 'STOPPED', 'ERROR'))
 QUEUE_STATES = {'candidate': '待确认', 'ready': '可领取', 'reserved': '执行中',
-                'done': '已完成', 'review': '待复核'}
+                'done': '已完成', 'review': '待复核', 'unreachable': '不可达'}
 PHASES = {'OPEN_GRIPPER': '夹爪全开', 'PREGRASP': '接近目标', 'DESCEND': '下降抓取',
           'GRASP': '夹紧目标', 'LIFT': '抬升目标', 'PREPLACE': '前往容器',
           'PLACE': '下降放置', 'RELEASE': '全开释放目标', 'RETREAT': '退离容器',
