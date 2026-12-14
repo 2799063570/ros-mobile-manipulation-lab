@@ -1,22 +1,59 @@
-# 毕业论文补充实验工具
+# AUBO 视觉、规划验证与实机分拣实验
 
-本包将已有感知、MoveIt分拣与 `motion_planning` 的真实Python NSG服务连接起来，并记录可复算的数据。新增代码不代表实验已经完成，没有自动生成实测结果。普通分拣入口默认不开启日志、不切换规划器；本包启动入口也不会自动启动分拣或移动到观察位。
+## 统一启动
 
-## 三项实机实验
+在已编译的工作空间中，每个新终端先加载一次环境。
 
-编译后重新加载工作空间，重启实验或分拣节点。
+```bash
+cd /home/zlab/aubo/ros_mobile_manipulation_lab
+source devel/setup.bash
+```
+
+下面的命令按用途**任选一条**。切换实验前先正常结束上一组进程，避免重复打开相机或启动两个机械臂驱动。
+
+| 实验 | 启动命令 | 启动内容 |
+| --- | --- | --- |
+| 1 · 视觉和规划验证 | `roslaunch aubo_thesis_experiments experiment.launch exp:=1` | D435i、双模型检测、工作台、配对规划和轨迹复核服务。默认不启动机械臂，规划服务等待已有 MoveIt |
+| 1 · 同时启动实机规划工位 | `roslaunch aubo_thesis_experiments experiment.launch exp:=1 start_robot:=true` | 额外启动实机驱动、MoveIt、NSG 后端、场景及 RViz。相机只启动一次，不启动夹爪和分拣任务 |
+| 2 · 实机分拣与记录 | `roslaunch aubo_thesis_experiments experiment.launch exp:=2` | 实机驱动、MoveIt、相机、夹爪、检测、分拣队列、RViz、RQt 和记录器。动作由操作员在面板发起 |
+
+省略 `exp` 时默认使用 `1`。只做视觉时可加 `start_paired_planning:=false`。仅做规划时可加 `start_detection:=false`，相机也默认关闭。已有相机节点或只处理视频时加 `start_camera:=false`。已有实机工位时让各终端使用同一个 `ROS_MASTER_URI`，并设 `start_robot:=false`。分拣复用已有夹爪时再加 `start_gripper:=false`。
+
+### 数据保存在哪里
+
+工作台使用本机时间，格式为前缀加连字符和 14 位年月日时分秒。以下为目录示例。
+
+| 数据 | 默认目录 | 如何保存和读取 |
+| --- | --- | --- |
+| 视觉 | `~/aubo_experiments/detection/detection-20261214093000/` | 每次保存单帧、录制源视频、定帧统计、视频对比或补存临时结果时分别建目录。统计与对比批次可在「视觉数据绘图」读取 `frames.csv` |
+| 规划 | `~/aubo_experiments/planning/planning-20261214093500/` | 点击「保存规划与执行记录」导出。用「打开已保存配对」选择 `pair.json`，或在「轨迹可视化」读取目录 |
+| 分拣 | `~/aubo_experiments/sorting/sorting-20261214094000/jsonl/` | 启动时自动记录。在「结果核对与绘图」读取 `events.jsonl`，逐次核对写入 `attempt_reviews.csv` |
+
+视觉和规划在同一秒内多次保存时依次追加 `-02`、`-03`，保留已有数据。旧的 `stats_*`、`video_*` 和 `pair-*` 仍可读取。分拣沿用启动时生成的 `run_id`，同一次启动内多次分拣共用该编号。手工指定的运行编号和命令行工具的显式输出路径保持原样。
+
+### 首次编译与离线检查
 
 ```bash
 cd /home/zlab/aubo/ros_mobile_manipulation_lab
 catkin_make --pkg aubo_perception aubo_sorting_core aubo_sorting_rqt aubo_thesis_experiments
 source devel/setup.bash
+
+# 仅展开节点清单，不连接相机或机械臂
+roslaunch --nodes aubo_thesis_experiments experiment.launch exp:=1
+roslaunch --nodes aubo_thesis_experiments experiment.launch exp:=2
 ```
 
-### 1. D435i 检测对比
+## 实验 1 · 视觉和规划验证
+
+### D435i 双模型视觉对比
 
 ```bash
-roslaunch aubo_thesis_experiments experiment_workbench.launch start_camera:=true
+roslaunch aubo_thesis_experiments experiment.launch exp:=1
 ```
+
+推荐先在「目标检测对比」选择「交替计时」，设置 300 帧并点「相机定帧统计」。完成后点「查看本批图表」。例如固定摆放 3 瓶、3 罐、3 盒时，在「视觉数据绘图」输入 `3 3 3`，点「应用数量」，需要保留时点「保存参考数」。更换摆放数量后另建批次。
+
+统一入口默认使用第一块 GPU（`device:=0`），可改为 `device:=cpu`。原有 `experiment_workbench.launch` 仍可直接使用，单独调用时默认使用 CPU、复用相机且关闭配对规划。
 
 已有 D435i 节点时使用 `start_camera:=false`。默认读取 `/camera/color/image_raw`，可用 `image_topic` 覆盖。默认权重为本机的 `yolo11n-obb.pt` 和 `GC-yolo.pt`。可用 `yolo11n_model_path`、`model_path`、`python` 和 `device` 覆盖。用于论文比较时，两份权重应来自相同类别和数据划分。
 
@@ -39,7 +76,7 @@ rosrun aubo_thesis_experiments analyze_detection.py ~/aubo_experiments/detection
 
 收满后自动退订相机或关闭视频。两个模型先对第一帧额外预热 3 轮，再对整批同帧预测。首次遇到新分辨率时检测节点还会自行预热。交替计时逐帧轮换模型先后顺序，适合比较独立耗时。并发模式测共享硬件下的表现。预测服务只返回检测框和元数据，界面只刷新进度和数字。相机原图在统计后释放，无视频、标注图或逐帧 JSON。需要留图复核时请事先录制原视频并用同一文件比较。MJPG 视频经过有损压缩，和相机原图是不同输入。
 
-默认每批在保存目录下新建 `stats_*`，从同一份预测按 0.25 和 0.60 分别筛选。只在批次完成后写出 `summary.json`。
+默认每批在保存目录下新建 `detection-年月日时分秒`，从同一份预测按 0.25 和 0.60 分别筛选。只在批次完成后写出 `summary.json`。
 
 | 文件 | 内容 |
 |---|---|
@@ -79,8 +116,8 @@ rosrun aubo_thesis_experiments experiment_workbench.py --vision-plots
 
 | 文件 | 用途 |
 |---|---|
-| `recording_*/source.avi`、`timestamps.csv`、`recording.json` | 未画框的 MJPG 视频、逐帧相机源时间戳和序号、录制队列溢出数。检查序号和时间间隔判断其他丢帧。 |
-| `video_*/comparison.avi` | 左 YOLO11n-OBB，右 GC-YOLO，叠加源帧号、框数和预测耗时。 |
+| `detection-*/source.avi`、`timestamps.csv`、`recording.json` | 未画框的 MJPG 视频、逐帧相机源时间戳和序号、录制队列溢出数。检查序号和时间间隔判断其他丢帧。 |
+| `detection-*/comparison.avi` | 左 YOLO11n-OBB，右 GC-YOLO，叠加源帧号、框数和预测耗时。 |
 | `frames.csv`、`models.csv` | 每帧每模型一行及每模型汇总。默认统计 ≥ 0.25 的框、分类型数量、置信度和耗时。空检测帧的平均置信度留空。累计框数包含跨帧重复出现的物体。 |
 | `detections.csv`、`captures/frame_*/capture.json` | 逐框原始预测，默认最低置信度 0.001。中心和宽高用像素，角度用弧度。 |
 | `summary.json` | 源视频路径、帧率、权重哈希、推理配置、均值、中位数、P95、双模型处理帧率。 |
@@ -91,31 +128,22 @@ rosrun aubo_thesis_experiments experiment_workbench.py --vision-plots
 在 `samples` 中放置与原图同名的 YOLO OBB 标签，空场用空文件。将下例目录换成本次输出目录。仅有标签的帧参与精度统计。将 0.25 改为 0.60 并更换输出目录可复算实机阈值下的指标。
 
 ```bash
-V=~/aubo_experiments/detection/video_实际编号
+# 替换为包含 comparison.avi 的对比批次目录
+V=~/aubo_experiments/detection/detection-20261214093000
 rosrun aubo_thesis_experiments analyze_detection.py "$V/captures" \
   --labels "$V/samples" --classes bottle can box --confidence 0.25 --iou 0.50 \
   --output "$V/report_025"
 ```
 
-### 2. 盒子障碍与配对规划
+### 盒子障碍与配对规划
 
-实机规划需要 MoveIt 和原生 NSG 后端。如果尚未启动实机 ROS 工位，可在第一个终端启动规划所需的节点。
-
-```bash
-source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
-roslaunch aubo_thesis_experiments sorting_comparison_real.launch planning_only:=true
-```
-
-`planning_only:=true` 启动机械臂、MoveIt、NSG 后端、场景和 RViz，默认关闭分拣任务、感知、相机、夹爪和 rqt。分拣 RViz 配置的手动规划速度和加速度倍率初值均为 0.70。复测 0.90／0.70 时，在 RViz 把速度调到 0.90 后重新规划。
-
-在另一个已加载相同工作空间、使用同一个 `ROS_MASTER_URI` 的终端运行工作台。若实机工位已启动，可直接从这一步开始。用 `rosservice info /get_planning_scene` 检查当前终端是否连到了 MoveIt。
+只做配对规划且尚未启动实机工位时，下面一条命令会启动实机驱动和规划工作台。需要同时做视觉实验时去掉 `start_detection:=false`。
 
 ```bash
-roslaunch aubo_thesis_experiments experiment_workbench.launch \
-  start_detection:=false start_paired_planning:=true
+roslaunch aubo_thesis_experiments experiment.launch exp:=1 start_robot:=true start_detection:=false
 ```
 
-工作台先打开时可编辑盒子草稿，应用及配对规划会在对应服务就绪后可用。如果日志显示 `auto-starting new master`，请核对工位启动终端的 `ROS_MASTER_URI`。仅连接机械臂控制器时，还需要启动 ROS 工位。
+统一入口通过 `sorting_comparison_real.launch planning_only:=true` 加载工位，使用该文件的驱动配置。如果 MoveIt 和原生 NSG 后端已在运行，省略 `start_robot:=true`。可用 `rosservice info /get_planning_scene` 检查连接。等待期间可以编辑盒子草稿，服务就绪后才能应用场景和规划。原有分步启动方式仍可使用，此时不要再叠加统一入口。
 
 1. 在「障碍物配对规划」点击「添加盒子」。在俯视图拖动盒体调整 X/Y，拖动橙色手柄调整长/宽。在侧视图拖动盒体调整 X/Z，拖动手柄调整高度。两块视图随窗口放大。滚轮以光标位置缩放，按住中键或右键拖动平移，点击「适合视图」恢复完整视野。表格可精确设置每个盒子的**中心**、长宽高和绕 Z 轴偏航，坐标与尺寸单位为 m，角度为 °，默认坐标系为 `base_link`。「读取已应用盒子」可把 MoveIt 当前的实验盒子载入表格继续编辑。
 2. 按实物测量值核对尺寸和位置后，点击「应用到 PlanningScene」。程序通过 TF 转到 MoveIt 的规划坐标系，回读确认后才允许规划。分拣 RViz 配置会显示草稿盒子。已经打开的 RViz 可用 **Add → MarkerArray** 手动订阅 `/thesis_experiment/obstacle_preview`。应用后在 **MotionPlanning → Scene Geometry** 中查看碰撞盒。已有桌面、相机支架和容器保留。做无盒子对照时，移走实物、清空表格并应用。
@@ -145,13 +173,18 @@ roslaunch aubo_thesis_experiments experiment_workbench.launch \
 
 统一时长后自动重新分配 NSG 的运动时间。候选给速度集中的路段分配更多时间，在其他区段补回时间。排序优先尝试更强的时间重分配，并要求六轴和 TCP 的速度均方根与速度峰值均不升高。若 RMS jerk 超过基础等时长 NSG 轨迹的 1.2 倍，至少一项速度 RMS 需下降约 2%，且至少一项速度峰值需下降约 5%。RMS jerk 的上限为该基础轨迹的 4 倍。每个候选仍须遵循原请求的动力学约束，并通过冻结场景碰撞复核。共同指令时长和既有几何路径用于配对，RRT-Connect 使用统一后的原指令。结果写入 `execution_timing.json` 的 `nsg_tracking_timing`。已有等时长配对可在「调整配对执行时长」填 0 保存新版配对。跟踪误差由新一轮实机反馈计算。
 
-### 3. 分拣算法组合
+## 实验 2 · 实机分拣与记录
 
 ```bash
-roslaunch aubo_thesis_experiments sorting_comparison_real.launch
+roslaunch aubo_thesis_experiments experiment.launch exp:=2
 ```
 
-在分拣 RQt 顶部点「选择算法」，空闲时选择 YOLO11n-OBB 或 GC-YOLO，再选择 `ompl / RRTConnect` 或 `nsg / NSG-RRT-Connect`，点击「应用在线参数」。核对顶部服务器回读值，也可导出参数 YAML 保存本轮组合。检测切换后目标队列重新累积新模型观测。调好算法后按原流程回到观察位并开始分拣。入口默认速度、加速度比例均为 0.50，可通过 launch 参数覆盖。需要记录实验事件时使用下文的 `run_real_experiment.launch`。
+1. 在 RQt 点「选择算法」，选择 YOLO11n-OBB 或 GC-YOLO，再选 `ompl / RRTConnect` 或 `nsg / NSG-RRT-Connect`。点「应用在线参数」并核对顶部回读值。默认倍率为 0.50 / 0.50。
+2. 点「前往观察位」，等待目标队列稳定，核对场景和目标后点「开始队列分拣」。切换模型后需要重新累积观测。
+3. 点「结果核对与绘图」，在「运行记录」查看阶段和失败原因。在「逐次核对」结合现场或录像标记类别、抓取和放置结果。控制器执行成功不能证明物体已正确落箱。
+4. 日常试跑默认精简记录。需要完整轨迹时在命令末尾加 `record_mode:=full`。可用 `scene_id:=near` 等标签区分布局，标签不改变工位几何。
+
+统一入口复用 `run_real_experiment.launch`，支持其原有参数。单独启动 `sorting_comparison_real.launch` 不包含分拣实验记录器。更多选项见[固定相机实机连续分拣](#固定相机实机连续分拣)。
 
 ## 第五章任务单入口
 
@@ -302,7 +335,7 @@ rosrun aubo_thesis_experiments evaluate_experiment.py events events.jsonl \
 
 ## 固定相机实机连续分拣
 
-在 Linux 工位可用下方入口按场景名生成独立运行编号，默认保留精简记录。第一条 rosrun 仅离线展开参数，第二条启动实机分拣工作台和记录器，由操作者在面板发起动作。不要和原 roslaunch 入口同时启动。
+日常使用 `experiment.launch exp:=2`。如需在控制台单独展开分拣参数，可改用下方脚本。第一条 rosrun 仅离线展开参数，第二条启动实机分拣工作台和记录器，由操作者在面板发起动作。不要和原 roslaunch 入口同时启动。
 
 ```bash
 source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
@@ -312,7 +345,7 @@ rosrun aubo_thesis_experiments sorting_console.py E4-PILOT
 
 场景名可省略，默认 `fixed_cell`。也可将 `E4-PILOT` 换为本轮布局编号，例如 `E4-01-near`。可追加 `--full` 保存轨迹等明细。该入口沿用交互式 `E4_pilot` 配置，不会自动修改第五章任务单。运行目录位于 `~/aubo_experiments/sorting/<运行编号>/`，实验数据在其 `jsonl/` 目录。
 
-两种实验入口都合并标准输出中整行匹配的 `Error in XmlRpcDispatch::work: error in poll (-1).`。按进程保留首条，持续发生时每 10 秒输出累计次数，退出时补记未报告的计数。标准错误和其他信息原样输出。直接用 `roslaunch` 时，原生节点的统计保存在本次 ROS 日志目录，默认可从 `~/.ros/log/latest/xmlrpc_poll.jsonl` 查看。可传 `filter_xmlrpc:=false` 查看原始输出。`sorting_console.py` 则在外层统一处理，将同名诊断文件写在实验运行目录。只有捕获到该错误时才会生成文件。诊断包含时间、PID、次数及可读取的进程名、文件描述符数和软上限。它不包含系统调用的 errno，无法仅据此判定网络故障。
+各分拣记录入口都合并标准输出中整行匹配的 `Error in XmlRpcDispatch::work: error in poll (-1).`。按进程保留首条，持续发生时每 10 秒输出累计次数，退出时补记未报告的计数。标准错误和其他信息原样输出。直接用 `roslaunch` 时，原生节点的统计保存在本次 ROS 日志目录，默认可从 `~/.ros/log/latest/xmlrpc_poll.jsonl` 查看。可传 `filter_xmlrpc:=false` 查看原始输出。`sorting_console.py` 则在外层统一处理，将同名诊断文件写在实验运行目录。只有捕获到该错误时才会生成文件。诊断包含时间、PID、次数及可读取的进程名、文件描述符数和软上限。它不包含系统调用的 errno，无法仅据此判定网络故障。
 
 若控制器返回错误或拒绝执行，记录器将最近收到的最多 5 条硬件诊断摘要保存在 `events.jsonl` 中对应的 `controller_result.recent_flow_diagnostics`。检查采样时间、反馈年龄、指令队列、TCP 往返时间和重传计数，结合 `algorithm_history.csv` 确认故障发生时的实际倍率。控制器成功时不写入这些摘要。如果没有收到诊断消息，该字段为空缺。确认触发原因时以首条 `AuboJTC` 或 `AuboHW` 错误及控制器结果为准。
 
@@ -322,7 +355,7 @@ rosrun aubo_thesis_experiments sorting_console.py E4-PILOT
 roslaunch aubo_thesis_experiments run_real_experiment.launch
 ```
 
-两个入口都按启动时的本机时间生成 `sorting-年月日时分秒`，例如 `sorting-20261214085424`。一次启动对应一个运行编号，同一进程内多次点击分拣共用该编号。已有目录不会覆盖。
+各分拣记录入口都按启动时的本机时间生成 `sorting-年月日时分秒`，例如 `sorting-20261214085424`。一次启动对应一个运行编号，同一进程内多次点击分拣共用该编号。已有目录不会覆盖。
 
 | launch 参数 | 默认行为 | 什么时候填写 |
 | --- | --- | --- |

@@ -1,4 +1,6 @@
 import csv
+from datetime import datetime
+from unittest.mock import patch
 import json
 import tempfile
 import unittest
@@ -10,11 +12,32 @@ import cv2
 import numpy as np
 
 from aubo_thesis_experiments import vision_plots
+from aubo_thesis_experiments.paired_joints import pair_folders
+from aubo_thesis_experiments.run_directory import export_run
 from aubo_thesis_experiments.detection_experiment import save_capture, summarize
 from aubo_thesis_experiments.video_experiment import compare_video, fixed_statistics, video_writer
 
 
 class DetectionExperimentTest(unittest.TestCase):
+    @patch('aubo_thesis_experiments.run_directory.datetime')
+    def test_local_time_names_duplicate_saves_and_legacy_pairs(self, clock):
+        clock.now.return_value = datetime(2026, 12, 14, 9, 5, 7)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for suffix in ('', '-02', '-03'):
+                folder = save_capture(root, {'schema_version': 1}, {})
+                self.assertEqual(folder.name, 'detection-20261214090507' + suffix)
+                self.assertEqual(json.loads((folder/'capture.json').read_text())['capture_id'], folder.name)
+            legacy = root / 'pair-legacy'
+            legacy.mkdir()
+            (legacy/'pair.json').write_text('{"pair_id":"legacy"}')
+            first = export_run(legacy, root, 'planning')
+            second = export_run(legacy, root, 'planning')
+            self.assertEqual(first.name, 'planning-20261214090507')
+            self.assertEqual(second.name, 'planning-20261214090507-02')
+            self.assertCountEqual(pair_folders(root), [legacy, first, second])
+            self.assertEqual((second/'pair.json').read_bytes(), (legacy/'pair.json').read_bytes())
+
     def test_manual_reference_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -77,6 +100,7 @@ class DetectionExperimentTest(unittest.TestCase):
             self.assertEqual(stats['数量相符'].all(axis=2).sum(axis=1).tolist(), [0, 3])
             self.assertTrue(np.isnan(records[.60]['confidence'][0]).all())
             saved = vision_plots.save_batch(out, Path(directory) / 'saved')
+            self.assertRegex(saved.name, r'^detection-\d{14}$')
             self.assertEqual(vision_plots.batches(saved / 'models.csv'), [saved])
             for original in out.iterdir():
                 self.assertEqual(original.read_bytes(), (saved / original.name).read_bytes())

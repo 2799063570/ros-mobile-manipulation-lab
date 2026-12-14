@@ -3,13 +3,12 @@ import csv
 import json
 import os
 from pathlib import Path
-import shutil
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 import numpy as np
 
 from .detection_experiment import MODELS
+from .run_directory import export_run
 
 LABELS = {'bottle': '瓶', 'can': '罐', 'box': '盒'}
 COLORS = ('#1B6097', '#C34E22')
@@ -173,18 +172,9 @@ def read_batch(folder):
 
 def save_batch(source, parent):
     """Publish a completed temporary run under a new name without partial copies."""
-    if source.resolve() in parent.resolve().parents or source.resolve() == parent.resolve():
-        raise ValueError('请将数据保存到临时批次之外的目录')
     if not all((source / name).is_file() for name in ('frames.csv', 'models.csv', 'detections.csv', 'summary.json')):
         raise ValueError('批次文件不完整')
-    parent.mkdir(parents=True, exist_ok=True)
-    prefix = 'video_' if (source / 'comparison.avi').exists() else 'stats_'
-    target = parent / (prefix + uuid4().hex[:10])
-    with TemporaryDirectory(dir=parent, prefix='.stats-') as tmp:
-        staging = Path(tmp) / target.name
-        shutil.copytree(source, staging)
-        staging.rename(target)
-    return target
+    return export_run(source, parent, 'detection')
 
 
 def reference_label(data):

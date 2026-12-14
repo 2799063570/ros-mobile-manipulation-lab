@@ -1,4 +1,5 @@
 <launch>
+  <!-- 实机工位入口。仅规划时保留驱动、MoveIt、NSG 后端、场景和可选 RViz。 -->
   <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
   <arg name="yolo11n_model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/yolo11n-obb.pt"/>
   <arg name="initial_detection_model" default="gc_yolo"/>
@@ -6,7 +7,7 @@
   <arg name="robot_ip" default="192.168.1.2"/>
   <arg name="start_robot" default="true"/>
   <arg name="start_nsg_backend" default="$(arg start_robot)"/>
-  <arg name="planning_only" default="false" doc="Default the camera, gripper, perception, sorting task and rqt to off"/>
+  <arg name="planning_only" default="false" doc="规划模式默认关闭相机、夹爪、感知、分拣任务和 RQt"/>
   <arg name="start_camera" default="$(eval not arg('planning_only'))"/>
   <arg name="start_gripper" default="$(eval not arg('planning_only'))"/>
   <arg name="start_perception" default="$(eval not arg('planning_only'))"/>
@@ -16,9 +17,10 @@
   <arg name="nsg_device" default="cuda"/>
   <arg name="velocity_scaling" default="0.50"/>
   <arg name="acceleration_scaling" default="0.50"/>
-  <arg name="feedback_timeout" default="0.30" doc="Maximum age of valid joint feedback in seconds"/>
-  <arg name="adaptive_jtc_queue" default="true" doc="Adjust software lookahead from confirmed cabinet buffer depth"/>
-  <arg name="trajectory_jerk_limit" default="10" doc="Per-joint trial jerk limit in rad/s^3 or 'yaml' for the MoveIt limits"/>
+  <arg name="feedback_timeout" default="0.30" doc="有效关节反馈的最大允许年龄，单位为秒"/>
+  <arg name="adaptive_jtc_queue" default="true" doc="根据控制柜已确认的缓存量调节待发队列"/>
+  <arg name="trajectory_jerk_limit" default="10" doc="关节加加速度限制，单位 rad/s³。填 yaml 时使用 MoveIt 配置"/>
+  <!-- 运动跟踪记录用于分析控制器供点，独立于工作台导出的配对规划数据。 -->
   <arg name="record_motion" default="false"/>
   <arg name="motion_bag_prefix" default="$(env HOME)/aubo_motion"/>
   <arg name="motion_trace_capacity" default="120000"/>

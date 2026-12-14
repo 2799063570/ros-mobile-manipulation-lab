@@ -1,8 +1,8 @@
 <launch>
-  <!-- Run alongside the real-workcell MoveIt and the strict Python NSG adapter. -->
+  <!-- 仅启动配对规划和可选的轨迹复核服务，依赖工位提供 MoveIt 和相应的 NSG 后端。 -->
   <arg name="start_trajectory_auditor" default="true"/>
-  <arg name="native_nsg" default="false"/>
-  <arg name="wait_for_moveit" default="false"/>
+  <arg name="native_nsg" default="false" doc="工作台使用原生 NSG，旧任务流程使用 Python 适配器"/>
+  <arg name="wait_for_moveit" default="false" doc="等待机器人模型和规划场景服务就绪后再初始化"/>
   <node if="$(arg start_trajectory_auditor)" pkg="aubo_thesis_experiments"
         type="audit_trajectory_node" name="thesis_trajectory_auditor" required="true" output="screen">
     <param name="wait_for_moveit" value="$(arg wait_for_moveit)"/>

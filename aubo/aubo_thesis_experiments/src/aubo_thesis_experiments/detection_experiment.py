@@ -3,19 +3,20 @@ import math
 from pathlib import Path
 import statistics
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 import cv2
 import numpy as np
 
 from .paired_joints import read_json, save_json
+from .run_directory import run_path
 
 MODELS = {'yolo11n': 'YOLO11n-OBB', 'gc_yolo': 'GC-YOLO'}
 
 
 def save_capture(root, record, images):
     root.mkdir(parents=True, exist_ok=True)
-    capture_id = uuid4().hex
+    target = run_path(root, 'detection')
+    capture_id = target.name
     with TemporaryDirectory(prefix='.capture-', dir=str(root)) as directory:
         staging = Path(directory) / capture_id
         staging.mkdir()
@@ -23,7 +24,6 @@ def save_capture(root, record, images):
             if not cv2.imwrite(str(staging / (name + '.png')), image):
                 raise IOError('Could not save ' + name)
         save_json(staging / 'capture.json', dict(record, capture_id=capture_id))
-        target = root / capture_id
         staging.rename(target)
     return target
 

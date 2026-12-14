@@ -43,6 +43,7 @@ from .paired_joints import (
     read_json, save_json, tcp_position_errors, trajectory_metrics,
 )
 from .ros_codec import to_dict
+from .run_directory import export_run, run_path
 from .srv import ReadRvizGoal
 
 PLANNERS = {'nsg': 'NSG-RRT-Connect', 'rrt_connect': 'RRT-Connect'}
@@ -259,9 +260,9 @@ class DetectionTab(ExperimentTab):
     def show_retention(self):
         self.retention.setText('' if self.keep.isChecked() else '临时结果关闭后清除，录制的源视频仍保留')
 
-    def result_folder(self, prefix):
+    def result_folder(self):
         root = self.directory.value() if self.keep.isChecked() else Path(self.cache.name)
-        return root / (prefix + '_' + uuid4().hex[:10])
+        return run_path(root, 'detection')
 
     def finished_batch(self, folder):
         self.batch = folder
@@ -318,7 +319,7 @@ class DetectionTab(ExperimentTab):
 
     def record(self):
         try:
-            folder = self.directory.value() / ('recording_' + uuid4().hex[:10])
+            folder = run_path(self.directory.value(), 'detection')
         except ValueError as exc:
             self.status.setText(str(exc))
             return
@@ -353,7 +354,7 @@ class DetectionTab(ExperimentTab):
 
     def statistics(self, path=None):
         try:
-            folder = self.result_folder('stats')
+            folder = self.result_folder()
         except ValueError as exc:
             self.status.setText(str(exc))
             return
@@ -398,7 +399,7 @@ class DetectionTab(ExperimentTab):
 
     def compare_file(self, path, prefix=''):
         try:
-            folder = self.result_folder('video')
+            folder = self.result_folder()
         except ValueError as exc:
             self.status.setText(str(exc))
             return
@@ -856,7 +857,7 @@ class PlanningTab(ExperimentTab):
         self.run(read, done, '正在读取 RViz 目标状态…')
 
     def plan(self):
-        target = self.workspace / ('pair-' + uuid4().hex)
+        target = run_path(self.workspace, 'planning')
         self.invalidate_pair()
 
         def done(result):
@@ -920,7 +921,7 @@ class PlanningTab(ExperimentTab):
         if not file_name:
             return
         saved = Path(file_name).parent
-        local = self.workspace / ('pair-' + uuid4().hex)
+        local = run_path(self.workspace, 'planning')
 
         def load():
             record = read_json(saved / 'pair.json')
@@ -959,7 +960,7 @@ class PlanningTab(ExperimentTab):
         self.retime_pair(0., shorten=True)
 
     def retime_pair(self, duration, shorten=False):
-        target = self.workspace / ('pair-' + uuid4().hex)
+        target = run_path(self.workspace, 'planning')
         args = [self.pair, '--minimum-duration', duration, '--output', target]
         if shorten:
             args.append('--shorten')
@@ -1047,16 +1048,8 @@ class PlanningTab(ExperimentTab):
             return
         pair = self.pair
 
-        def copy():
-            root.mkdir(parents=True, exist_ok=True)
-            destination = root / (pair.name + '-' + uuid4().hex[:8])
-            with TemporaryDirectory(prefix='.planning-', dir=str(root)) as directory:
-                temporary = Path(directory) / pair.name
-                shutil.copytree(pair, temporary)
-                temporary.rename(destination)
-            return destination
-
-        self.run(copy, lambda path: self.status.setText('已保存 ' + str(path)), '正在导出轨迹与记录…')
+        self.run(lambda: export_run(pair, root, 'planning'),
+                 lambda path: self.status.setText('已保存 ' + str(path)), '正在导出轨迹与记录…')
 
 
 class TrajectoryPlotTab(ExperimentTab):
