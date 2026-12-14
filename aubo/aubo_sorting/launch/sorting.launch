@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+  <arg name="console_prefix" default=""/>
   <arg name="planner_id" default=""/>
   <arg name="planning_service" default=""/>
   <arg name="experiment_enabled" default="false"/>
@@ -62,7 +63,7 @@
   </include>
 
   <node if="$(arg start_task)" pkg="aubo_sorting_core"
-        type="$(arg task_executable)" name="color_sorting_task" output="screen">
+        type="$(arg task_executable)" launch-prefix="$(arg console_prefix)" name="color_sorting_task" output="screen">
     <rosparam file="$(arg task_config)" command="load"/>
     <param name="height_mode" value="$(arg height_mode)"/>
     <param name="table_z" value="$(arg table_z)"/>

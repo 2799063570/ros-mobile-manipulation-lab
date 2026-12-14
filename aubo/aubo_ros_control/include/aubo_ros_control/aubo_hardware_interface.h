@@ -298,6 +298,7 @@ private:
     std::atomic<std::uint64_t> ignored_push_samples_{0};
     std::atomic<std::uint64_t> feedback_query_failures_{0};
     std::atomic<double> feedback_query_max_ms_{0.0};
+    std::atomic<double> feedback_age_max_ms_{0.0}; // Watchdog samples in this diagnostic window.
     double feedback_timeout_s_{0.2};
 
     std::string server_host_;    ///< 机械臂 IP

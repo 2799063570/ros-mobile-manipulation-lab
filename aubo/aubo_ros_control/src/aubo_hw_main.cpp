@@ -154,7 +154,8 @@ int main(int argc, char** argv)
 
     aubo_hw.updateHybridControl();
     if (ros::ok() && !aubo_hw.isConnected())
-        ROS_ERROR("[aubo_hw_node] 与机械臂连接已失效，退出控制循环。");
+        // requestExecutionStop() clears the same flag as an SDK disconnect.
+        ROS_ERROR("[aubo_hw_node] 控制已停止，退出控制循环。请查看上方 AuboJTC 或 AuboHW 的首条故障日志。");
 
     ROS_INFO("[aubo_hw_node] 节点停止，执行安全关闭...");
     aubo_hw.shutdown();

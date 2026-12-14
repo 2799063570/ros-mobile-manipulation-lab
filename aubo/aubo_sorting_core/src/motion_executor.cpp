@@ -18,8 +18,10 @@
 #include <tf/transform_datatypes.h>
 #include <moveit_msgs/GetPlanningScene.h>
 #include <aubo_sorting_core/direct_place.hpp>
+#include <aubo_sorting_core/transfer_choice.hpp>
 #include <trajectory_msgs/JointTrajectoryPoint.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iterator>
 #include <sstream>
@@ -137,7 +139,7 @@ bool SortingTask::moveToPreplace(double x, double y, double z, const std::string
   const std::string description = category + " pre-place";
   if (!usesNativeNsg() || std::find(symmetric_place_classes_.begin(), symmetric_place_classes_.end(), category) ==
       symmetric_place_classes_.end())
-    return moveToPose(pose, description);
+    return moveToPose(pose, description, false, true);
   if (stop_requested_.load()) return false;
   DirectPlaceTarget chosen;
   const bool found = runExperimentStage("ik", description, [&]() {
@@ -177,7 +179,7 @@ bool SortingTask::moveToPreplace(double x, double y, double z, const std::string
 
 bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,
                                   const std::string& description,
-                                  bool constrain_pregrasp_wrist1)
+                                  bool constrain_pregrasp_wrist1, bool preplace)
 {
   if (stop_requested_.load())
     return false;
@@ -219,41 +221,8 @@ bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,
                   << ", " << pose.pose.position.z << "]");
   if (nsg && !constrain_wrist1)
   {
-    const auto current = arm_->getCurrentState(2.0);
-    if (!current || stop_requested_.load())
-    {
-      setFailure("PLANNING_FAILED", description + ": current state unavailable or cancelled");
-      return false;
-    }
-    moveit_msgs::GetPositionIK ik;
-    auto& request = ik.request.ik_request;
-    request.group_name = group_name_;
-    request.ik_link_name = end_effector_link_;
-    request.pose_stamped = pose;
-    request.avoid_collisions = true;
-    request.timeout = ros::Duration(0.2);
-    moveit::core::robotStateToRobotStateMsg(*current, request.robot_state, false);
-    request.robot_state.is_diff = true;  // Preserve the PlanningScene's attached bodies.
-    auto client = nh_.serviceClient<moveit_msgs::GetPositionIK>("/compute_ik");
     const bool solved = runExperimentStage("ik", description, [&]() {
-      if (!client.call(ik) || ik.response.error_code.val != moveit_msgs::MoveItErrorCodes::SUCCESS)
-        return false;
-      // The IK service returns the whole robot state, including the fingers.
-      const auto& solution = ik.response.solution.joint_state;
-      if (solution.name.size() != solution.position.size())
-        return false;
-      std::map<std::string, double> target;
-      for (const auto& name : arm_->getActiveJoints())
-      {
-        const auto found = std::find(solution.name.begin(), solution.name.end(), name);
-        if (found == solution.name.end())
-          return false;
-        const double value = solution.position[std::distance(solution.name.begin(), found)];
-        if (!std::isfinite(value))
-          return false;
-        target.emplace(name, value);
-      }
-      return arm_->setJointValueTarget(target);
+      return setSeededIkTarget(pose, moveit_msgs::Constraints(), 0.2);
     });
     if (!solved || stop_requested_.load())
     {
@@ -263,13 +232,51 @@ bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,
   }
   else
   {
-    arm_->setPoseTarget(pose, end_effector_link_);
+    if (!arm_->setPoseTarget(pose, end_effector_link_)) {
+      setFailure("PLANNING_FAILED", description + ": invalid TCP goal");
+      return false;
+    }
   }
-  return planAndExecute(description, constrain_wrist1 ? pregrasp_wrist1_limit_ : 0.0) &&
-      !stop_requested_.load();
+  const bool compare = optimize_transfers_ && revalidate_trajectories_ && !nsg &&
+      planning_service_.empty() && (constrain_pregrasp_wrist1 || preplace) &&
+      (saved_pipeline.empty() ? arm_->getDefaultPlanningPipelineId() : saved_pipeline) == "ompl";
+  return planAndExecute(description, constrain_wrist1 ? pregrasp_wrist1_limit_ : 0.0,
+                        compare ? &pose : nullptr) && !stop_requested_.load();
 }
 
-bool SortingTask::planAndExecuteImpl(const std::string& description, double wrist1_limit)
+bool SortingTask::setSeededIkTarget(const geometry_msgs::PoseStamped& pose,
+                                     const moveit_msgs::Constraints& constraints, double timeout)
+{
+  const auto current = arm_->getCurrentState(2.0);
+  if (!current || stop_requested_.load()) return false;
+  moveit_msgs::GetPositionIK ik;
+  auto& request = ik.request.ik_request;
+  request.group_name = group_name_;
+  request.ik_link_name = end_effector_link_;
+  request.pose_stamped = pose;
+  request.constraints = constraints;
+  request.avoid_collisions = true;
+  request.timeout = ros::Duration(timeout);
+  moveit::core::robotStateToRobotStateMsg(*current, request.robot_state, false);
+  request.robot_state.is_diff = true;  // Inherit attached bodies from the scene.
+  auto client = nh_.serviceClient<moveit_msgs::GetPositionIK>("/compute_ik");
+  if (!client.call(ik) || ik.response.error_code.val != moveit_msgs::MoveItErrorCodes::SUCCESS ||
+      stop_requested_.load()) return false;
+  const auto& solution = ik.response.solution.joint_state;
+  if (solution.name.size() != solution.position.size()) return false;
+  std::map<std::string, double> target;
+  for (const auto& name : arm_->getActiveJoints()) {
+    const auto found = std::find(solution.name.begin(), solution.name.end(), name);
+    if (found == solution.name.end()) return false;
+    const double value = solution.position[std::distance(solution.name.begin(), found)];
+    if (!std::isfinite(value)) return false;
+    target.emplace(name, value);
+  }
+  return !target.empty() && arm_->setJointValueTarget(target);
+}
+
+bool SortingTask::planAndExecuteImpl(const std::string& description, double wrist1_limit,
+                                     const geometry_msgs::PoseStamped* transfer_goal)
 {
   const auto started = ros::WallTime::now();
   const bool nsg = usesNativeNsg();
@@ -290,26 +297,64 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
     setFailure("PLANNING_FAILED", description);
     return false;
   }
-  if (wrist1_limit > 0.0)
-  {
-    // 路径约束交给 MoveIt 求解，执行前仍逐点检查，避免错误轨迹驱动翻腕。
-    const auto& trajectory = plan.trajectory_.joint_trajectory;
-    const auto found = std::find(trajectory.joint_names.begin(), trajectory.joint_names.end(), "wrist1_joint");
-    const std::size_t index = static_cast<std::size_t>(std::distance(trajectory.joint_names.begin(), found));
-    bool within_limit = found != trajectory.joint_names.end();
-    for (const auto& point : trajectory.points)
-      within_limit = within_limit && index < point.positions.size() &&
-          std::isfinite(point.positions[index]) && std::abs(point.positions[index]) <= wrist1_limit + 1e-3;
-    if (!within_limit)
-    {
-      arm_->stop();
-      arm_->clearPoseTargets();
-      setFailure("PLANNING_FAILED", description + " violates pre-grasp wrist1 limit");
-      return false;
-    }
+  const auto& original = plan.trajectory_.joint_trajectory;
+  if (!transfer::wristWithinLimit(original, wrist1_limit)) {
+    arm_->stop();
+    arm_->clearPoseTargets();
+    setFailure("PLANNING_FAILED", description + " violates pre-grasp wrist1 limit");
+    return false;
   }
-  if ((payload_pending_ || revalidate_trajectories_ || !planning_service_.empty()) && !revalidatePlan(plan, request)) {
+
+  // Long moves can be caused by an IK branch change even when the TCP moves
+  // very little. Keep the original as a fallback until a faster plan passes
+  // the same full scene audit. Never retry once execution has started.
+  const double original_s = original.points.back().time_from_start.toSec();
+  const bool compare = transfer_goal && original_s >= 8.0 && request.goal_constraints.size() == 1 &&
+      !request.goal_constraints.front().position_constraints.empty() &&
+      !request.goal_constraints.front().orientation_constraints.empty();
+  moveit::planning_interface::MoveGroupInterface::Plan alternative;
+  bool prefer_alternative = false;
+  const char* reason = "ik_failed";
+  double search_s = 0.0, candidate_s = 0.0;
+  if (compare && !stop_requested_.load() && ros::ok()) {
+    const auto search_start = std::chrono::steady_clock::now();
+    const double budget = arm_->getPlanningTime();
+    const auto restore = [&](void*) {
+      arm_->setPlanningTime(budget);
+      arm_->setPoseTarget(*transfer_goal, end_effector_link_);
+    };
+    std::unique_ptr<void, decltype(restore)> guard(this, restore);
+    if (setSeededIkTarget(*transfer_goal, request.path_constraints, 0.10) &&
+        !stop_requested_.load() && ros::ok()) {
+      reason = "planning_failed";
+      arm_->setPlanningTime(std::min(0.5, budget));
+      if (arm_->plan(alternative) == moveit::planning_interface::MoveItErrorCode::SUCCESS &&
+          !alternative.trajectory_.joint_trajectory.points.empty()) {
+        reason = "cost_or_limits";
+        candidate_s = alternative.trajectory_.joint_trajectory.points.back().time_from_start.toSec();
+      }
+    }
+    search_s = std::chrono::duration<double>(std::chrono::steady_clock::now()-search_start).count();
+    prefer_alternative = candidate_s > 0.0 && transfer::prefer(original,
+        alternative.trajectory_.joint_trajectory, search_s, wrist1_limit);
+  }
+  if (stop_requested_.load() || !ros::ok()) { arm_->clearPoseTargets(); return false; }
+  if ((payload_pending_ || revalidate_trajectories_ || !planning_service_.empty()) &&
+      !revalidatePlan(plan, request, prefer_alternative ? &alternative : nullptr)) {
     arm_->clearPoseTargets(); return false;
+  }
+  if (compare) {
+    const double selected_s = plan.trajectory_.joint_trajectory.points.back().time_from_start.toSec();
+    const bool shortened = selected_s < original_s;
+    if (prefer_alternative) reason = shortened ? "shorter" : "audit_rejected";
+    ROS_INFO("Transfer %s: original %.3f s, selected %.3f s, extra planning %.3f s (%s)",
+             description.c_str(), original_s, selected_s, search_s, reason);
+    experimentEvent("transfer_choice", "planning", description, shortened ? "shorter" : "original",
+                    search_s, 0, 0, [&](std::ostream& out) {
+      out << ",\"reason\":\"" << reason << "\",\"original_s\":" << original_s
+          << ",\"selected_s\":" << selected_s;
+      if (candidate_s > 0) out << ",\"candidate_s\":" << candidate_s;
+    });
   }
   recordPlan(plan);
   if (stop_requested_.load() || !ros::ok()) { arm_->clearPoseTargets(); return false; }

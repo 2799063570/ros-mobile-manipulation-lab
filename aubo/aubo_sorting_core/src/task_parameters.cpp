@@ -225,6 +225,7 @@ namespace aubo_sorting_core
       detection_model_.clear();
     private_nh_.param("experiment_enabled", experiment_enabled_, false);
     private_nh_.param("revalidate_trajectories", revalidate_trajectories_, false);
+    private_nh_.param("optimize_transfers", optimize_transfers_, false);
     private_nh_.param("trajectory_audit_step", trajectory_audit_step_, 0.02);
     private_nh_.param<std::string>("experiment_run_id", experiment_run_id_, "");
     private_nh_.param<std::string>("experiment_condition", experiment_condition_, "");

@@ -310,24 +310,48 @@ rosrun aubo_thesis_experiments sorting_console.py E4-PILOT --dump-params
 rosrun aubo_thesis_experiments sorting_console.py E4-PILOT
 ```
 
-将 `E4-PILOT` 换为本轮布局编号，例如 `E4-01-near`。可追加 `--full` 保存轨迹等明细。该入口沿用交互式 `E4_pilot` 配置，不会自动修改第五章任务单。运行目录位于 `~/aubo_experiments/sorting/<运行编号>/`，实验数据在其 `jsonl/` 目录。
+场景名可省略，默认 `fixed_cell`。也可将 `E4-PILOT` 换为本轮布局编号，例如 `E4-01-near`。可追加 `--full` 保存轨迹等明细。该入口沿用交互式 `E4_pilot` 配置，不会自动修改第五章任务单。运行目录位于 `~/aubo_experiments/sorting/<运行编号>/`，实验数据在其 `jsonl/` 目录。
 
-控制台只合并标准输出中整行匹配的 `Error in XmlRpcDispatch::work: error in poll (-1).`。按发送进程保留首条，持续发生时每 10 秒输出累计次数，退出时补记未报告的计数。出现该错误时，运行目录内的 `xmlrpc_poll.jsonl` 记录时间、PID、次数及可读取的进程名、打开的文件描述符数和软上限。标准错误不经合并。该记录不包含系统调用的 errno，无法仅据此确定底层原因。
+两种实验入口都合并标准输出中整行匹配的 `Error in XmlRpcDispatch::work: error in poll (-1).`。按进程保留首条，持续发生时每 10 秒输出累计次数，退出时补记未报告的计数。标准错误和其他信息原样输出。直接用 `roslaunch` 时，原生节点的统计保存在本次 ROS 日志目录，默认可从 `~/.ros/log/latest/xmlrpc_poll.jsonl` 查看。可传 `filter_xmlrpc:=false` 查看原始输出。`sorting_console.py` 则在外层统一处理，将同名诊断文件写在实验运行目录。只有捕获到该错误时才会生成文件。诊断包含时间、PID、次数及可读取的进程名、文件描述符数和软上限。它不包含系统调用的 errno，无法仅据此判定网络故障。
+
+若控制器返回错误或拒绝执行，记录器将最近收到的最多 5 条硬件诊断摘要保存在 `events.jsonl` 中对应的 `controller_result.recent_flow_diagnostics`。检查采样时间、反馈年龄、指令队列、TCP 往返时间和重传计数，结合 `algorithm_history.csv` 确认故障发生时的实际倍率。控制器成功时不写入这些摘要。如果没有收到诊断消息，该字段为空缺。确认触发原因时以首条 `AuboJTC` 或 `AuboHW` 错误及控制器结果为准。
 
 `run_real_experiment.launch` 复用 `aubo_sorting` 实机场景及队列配置，启动实机驱动、感知、夹爪、RQt、RViz 和实验记录器。启动后由面板操作员发起「前往观察位」和「开始队列分拣」。速度和加速度倍率默认均为 0.50。命令行显式传入的倍率优先，包括旧任务单中的 0.10。
 
 ```bash
-RUN="pilot_$(date +%Y%m%d_%H%M%S)"
-roslaunch aubo_thesis_experiments run_real_experiment.launch run_id:="$RUN"
+roslaunch aubo_thesis_experiments run_real_experiment.launch
 ```
 
-`run_real_experiment.launch` 在 `E4_pilot` 且未指定 `chapter5_design` 时默认精简记录。需要完整数据时，在上面的命令末尾加 `record_mode:=full`。带任务单或其他实验条件默认保留完整记录。每次新启动使用不同的 `run_id`。
+两个入口都按启动时的本机时间生成 `sorting-年月日时分秒`，例如 `sorting-20261214085424`。一次启动对应一个运行编号，同一进程内多次点击分拣共用该编号。已有目录不会覆盖。
+
+| launch 参数 | 默认行为 | 什么时候填写 |
+| --- | --- | --- |
+| `run_id` | 自动生成 | 任务单有指定的唯一编号时传入 |
+| `scene_id` | `fixed_cell` | 按布局分组时加 `scene_id:=E4-01-near` 等标签，同一布局重复试验可复用。标签不会改变实际障碍物或分拣参数 |
+| `record_mode` | 日常 `E4_pilot` 试跑用 `compact`，带任务单或其他实验条件默认 `full` | 需要逐帧检测、队列、关节和轨迹明细时加 `record_mode:=full` |
+| `optimize_transfers` | 默认跟随 `interactive`，交互式试跑开启 | 做原始 OMPL 对照时加 `optimize_transfers:=false` |
+| `adaptive_jtc_queue` | 默认关闭 | 仅在本入口启动驱动时生效。控制柜缓存充足时减少主机待发点，缓存不足或状态不可靠时恢复原储备。改变此参数需重新启动驱动 |
+
+启用后，使用本机 OMPL 且开启执行前复核时，预计用时至少 8 秒的预抓取和预放置动作会再规划一次。第二次从当前关节角求解同一个末端位姿。只有关节总行程不增加、扣除额外搜索时间仍可节省超过 0.25 秒，且通过原目标位姿、关节约束和场景碰撞复核时，才选用新轨迹。候选不合格时仍须复核原轨迹，原轨迹也不通过则停止该动作。NSG、外部规划服务和直线升降段沿用原流程。
+
+精简和完整记录均在 `events.jsonl` 写入 `kind=transfer_choice`。按 `attempt_id` 和 `description` 查看每次比较。状态 `shorter` 表示采用新轨迹，`original` 表示保留原轨迹，`reason` 说明原因。用 `original_s - selected_s - elapsed_s` 估计本段扣除搜索开销后的节省秒数，保留原轨迹时会是负数。这里的轨迹时间来自规划结果，统计单次抓放实际耗时应使用 `kind=stage_end` 且 `stage=pick_place` 的 `elapsed_s`。
 
 默认试跑条件 `E4_pilot` 启用界面选择，初始为 GC-YOLO 和 RRTConnect，加载 OMPL、NSG 及轨迹复核服务。点「选择算法」即可设置检测模型、规划管线及具体算法，再点「应用在线参数」。核对面板顶部实际值后再开始本轮。任务单、外部规划服务和 S1–S4 条件默认沿用各自的启动配置。S1、S3 默认使用 YOLO11n-OBB，S2、S4 默认使用 GC-YOLO。
 
-记录目录默认是 `~/aubo_experiments/sorting/$RUN/jsonl`，每次启动使用新目录。`manifest.json` 记录启动配置和权重哈希，`algorithm_history.csv` 记录服务器首次回传以及检测模型、规划管线、算法或两项倍率的变更，时间为记录器收到消息的系统时间。外部规划服务需结合启动配置核对。复用已启动的组件时，可按需传入 `start_robot:=false`、`start_camera:=false` 或 `start_gripper:=false`。复用 MoveIt 时可选算法取决于该进程已加载的管线。
+记录目录默认是 `~/aubo_experiments/sorting/<运行编号>/jsonl`，每次启动使用新目录。`manifest.json` 记录启动配置和权重哈希，`algorithm_history.csv` 记录服务器首次回传以及检测模型、规划管线、算法或两项倍率的变更，时间为记录器收到消息的系统时间。外部规划服务需结合启动配置核对。复用已启动的组件时，可按需传入 `start_robot:=false`、`start_camera:=false` 或 `start_gripper:=false`。复用 MoveIt 时可选算法取决于该进程已加载的管线。
 
 目前反馈误差按全部反馈采样合并统计，区别于论文按轨迹先统计再平均。默认话题与本仓库控制器一致，可用`~feedback_topic`覆盖；没有反馈就输出空值，不能填零。
+
+### 分拣中出现反馈延迟或跟踪超差
+
+实机入口的精简模式只在内存中统计关节反馈。`events.jsonl` 中每条 `controller_result.sampled_tracking` 包含反馈样本数、最大绝对位置误差（rad）、关节名、时间和当时的目标速度（rad/s）。它是采样峰值，控制器在两次采样之间也可能触发保护。记录器会从 `/rosout` 保存收到的首条驱动错误为 `hardware_fault`，附最近 5 条流控诊断。若节点退出过快，仍需查同一轮的 `rosout.log`。
+
+| 观察结果 | 核对方法 |
+| --- | --- |
+| `feedback_timeout` | 查看 `feedback_source`、`feedback_age_max_ms`、`feedback_query_max_ms` 和 `tcp_retransmissions_window`。先在静止条件下排查反馈链路、网口两端协商状态、线缆和主机调度。仅凭一次超时不能认定网络断开 |
+| `path_tolerance` 或动作结果 `-4` | 核对驱动报错轴、目标速度、实测位置、待发队列时间和控制柜缓冲点数。先检查实际工具质量、重心和控制柜配置，再检查延迟、机械阻力及负载变化 |
+
+当前实机默认路径容差为 0.15 rad，反馈超时为 200 ms。记录器在观测到误差达到 0.12 rad 或反馈年龄达到超时值的 75% 时提示，预警不改变运动指令，也不保证先于保护触发。遇到预警应按工位规程暂停排查。锁停后不得自动续跑。确认设备及所持工件状态、排除故障并由操作员复位后，先低速验证单个动作。验证队列策略时固定速度、负载和路径，观察误差、反馈延迟和供点中断，避免同时改变速度倍率。切换队列策略无法修复反馈超时。
 
 ## E5 同起终点的实机配对规划和六轴轨迹图
 

@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+  <arg name="console_prefix" default=""/>
   <!-- 固定 RGB-D 相机启动入口，并确保外参 TF 只有一个发布源。 -->
   <!-- 真机运动前应确认 calibration_file 是当前相机安装位置的标定结果。 -->
   <arg name="serial_no" default=""/>
@@ -14,6 +15,7 @@
 
   <!-- 相机驱动负责彩色、深度、对齐深度及可选点云，但不发布安装外参。 -->
   <include file="$(find aubo_perception)/launch/realsense_d435i.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="serial_no" value="$(arg serial_no)"/>
     <arg name="camera_name" value="$(arg camera_name)"/>
     <arg name="enable_pointcloud" value="$(arg enable_pointcloud)"/>

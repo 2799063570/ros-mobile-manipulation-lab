@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+  <arg name="console_prefix" default=""/>
   <!-- AUBO 真机完整启动入口：硬件接口、TF、MoveIt，以及可选 RViz。 -->
   <arg name="robot_ip" default="192.168.1.2"/>
   <arg name="use_rviz" default="true"/>
@@ -38,6 +39,7 @@
 
   <!-- 先建立真机 ros_control 通道，并由该入口统一加载 URDF/SRDF。 -->
   <include file="$(find aubo_ros_control)/launch/aubo_control.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="robot_ip" value="$(arg robot_ip)"/>
     <arg name="load_robot_description" value="true"/>
     <arg name="require_real_robot" value="true"/>
@@ -57,7 +59,7 @@
   </include>
 
   <node name="robot_state_publisher" pkg="robot_state_publisher"
-        type="robot_state_publisher" output="screen"/>
+        type="robot_state_publisher" launch-prefix="$(arg console_prefix)" output="screen"/>
 
   <!-- 硬件控制器发布 /aubo_i5/joint_states，而 MoveIt 和 TF 使用全局
        /joint_states，因此在这里做一次话题汇聚。 -->
@@ -70,6 +72,7 @@
   <!-- 示教器模式仍启动 move_group 供规划/可视化使用，但关闭轨迹执行，
        从而不会向未加载的 aubo_i5_controller 下发动作。 -->
   <include file="$(find aubo_moveit_config)/launch/move_group.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="pipeline" value="$(arg pipeline)"/>
     <arg name="load_robot_description" value="false"/>
     <arg name="allow_trajectory_execution" value="$(eval arg('enable_motion_control') and arg('allow_trajectory_execution'))"/>
@@ -116,6 +119,7 @@
 
   <include if="$(arg use_rviz)"
            file="$(find aubo_moveit_config)/launch/moveit_rviz.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="rviz_config" value="$(arg rviz_config)"/>
   </include>
 </launch>

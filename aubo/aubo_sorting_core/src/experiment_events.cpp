@@ -70,8 +70,9 @@ bool SortingTask::pickAndPlace(const aubo_perception::DetectedObject& detected) 
     attempt_id = previous; throw;
   }
 }
-bool SortingTask::planAndExecute(const std::string& description, double limit) {
-  return runExperimentStage("joint_motion", description, [&] { return planAndExecuteImpl(description, limit); });
+bool SortingTask::planAndExecute(const std::string& description, double limit,
+                                const geometry_msgs::PoseStamped* transfer_goal) {
+  return runExperimentStage("joint_motion", description, [&] { return planAndExecuteImpl(description, limit, transfer_goal); });
 }
 bool SortingTask::cartesianTo(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete) {
   return runExperimentStage("cartesian_motion", description, [&] { return cartesianToImpl(pose, description, complete); });

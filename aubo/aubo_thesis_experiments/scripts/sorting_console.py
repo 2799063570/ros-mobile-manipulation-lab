@@ -31,13 +31,14 @@ def process_info(pid):
 
 
 class PollSummary:
-    def __init__(self, output, path):
+    def __init__(self, output, path, node=None):
         self.output = output
         self.path = path
+        self.node = node
         self.counts = {}
 
     def write(self, pid, line, now):
-        if line.rstrip(b'\r\n') != POLL_ERROR:
+        if line.rstrip(b'\r\n') not in (POLL_ERROR, POLL_ERROR+b'\\'):
             self.output.write(line)
             return
         if pid not in self.counts:
@@ -55,7 +56,9 @@ class PollSummary:
         info = process_info(pid)
         info.update(time=datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
                     total=count, new=count-previous, error=POLL_ERROR.decode())
-        prefix = '[{} pid={} ×{}] '.format(info.get('process', 'ROS'), pid, count)
+        if self.node:
+            info['node'] = self.node
+        prefix = '[{} pid={} ×{}] '.format(self.node or info.get('process', 'ROS'), pid, count)
         self.output.write(prefix.encode() + POLL_ERROR + b'\n')
         try:
             with self.path.open('a', encoding='utf-8') as stream:
@@ -68,7 +71,7 @@ class PollSummary:
             self.report(pid, time.monotonic())
 
 
-def relay(reader, summary):
+def relay(reader, summary, source_pid=0):
     # Linux supplies the actual writer PID even when all nodes inherit fd 1.
     pending = b''
     previous = None
@@ -77,7 +80,7 @@ def relay(reader, summary):
         if not data:
             break
         pid = next((CREDENTIALS.unpack(value)[0] for level, kind, value in control
-                    if level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS), 0)
+                    if level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS), source_pid)
         if pid != previous and pending:
             summary.output.write(pending)
             pending = b''
@@ -87,7 +90,7 @@ def relay(reader, summary):
         for line in lines:
             summary.write(pid, line + b'\n', time.monotonic())
         # Don't delay partial progress output or unrelated diagnostics.
-        if pending and not (POLL_ERROR+b'\r').startswith(pending):
+        if pending and not any(s.startswith(pending) for s in (POLL_ERROR+b'\r', POLL_ERROR+b'\\\r')):
             summary.output.write(pending)
             pending = b''
         summary.output.flush()
@@ -97,18 +100,20 @@ def relay(reader, summary):
     summary.output.flush()
 
 
-def launch(command, path):
+def launch(command, path, node=None):
     reader, writer = socket.socketpair()
-    reader.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+    source_pid = os.getpid()
+    if not node:
+        reader.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
     if os.fork() == 0:
         writer.close()
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         with reader:
-            relay(reader, PollSummary(sys.stdout.buffer, path))
+            relay(reader, PollSummary(sys.stdout.buffer, path, node), source_pid)
         os._exit(0)
     reader.close()
-    # Keep roslaunch as the foreground process. It owns shutdown and child signals.
+    # Exec in place so roslaunch still monitors the actual node PID and exit code.
     os.dup2(writer.fileno(), 1)
     writer.close()
     os.environ["PYTHONUNBUFFERED"] = "1"
@@ -116,18 +121,29 @@ def launch(command, path):
 
 
 def main():
+    if sys.argv[1:2] == ['--node']:
+        # Called as launch-prefix on native nodes. Never start a nested roslaunch.
+        command = sys.argv[2:]
+        if not command:
+            raise SystemExit('Missing ROS node command')
+        remaps = dict(arg.split(':=', 1) for arg in command if arg.startswith('__') and ':=' in arg)
+        node = remaps.get('__name') or Path(command[0]).name
+        log = remaps.get('__log')
+        directory = Path(log).parent if log else Path.home()/'.ros'/'log'
+        return launch(command, directory/'xmlrpc_poll.jsonl', node)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('scene', help='e.g. E4-PILOT or E4-01-near')
+    parser.add_argument('scene', nargs='?', default='fixed_cell', help='e.g. E4-PILOT or E4-01-near')
     parser.add_argument('--dump-params', action='store_true', help='only expand launch parameters offline')
     parser.add_argument('--full', action='store_true', help='include per-frame data and trajectories')
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.scene):
         parser.error('Use letters, digits, hyphens or underscores for scene ID')
-    run = args.scene + datetime.datetime.now().strftime('_%Y%m%d_%H%M%S')
+    run = datetime.datetime.now().strftime('sorting-%Y%m%d%H%M%S')
     folder = Path.home() / 'aubo_experiments' / 'sorting' / run
     command = ['roslaunch'] + (['--dump-params'] if args.dump_params else [])
     command += ['aubo_thesis_experiments', 'run_real_experiment.launch', 'run_id:='+run,
-                'scene_id:='+args.scene, 'record_mode:='+('full' if args.full else 'compact')]
+                'scene_id:='+args.scene, 'record_mode:='+('full' if args.full else 'compact'),
+                'filter_xmlrpc:=false']  # This entry already filters the whole launch.
     if args.dump_params:
         os.execvp(command[0], command)
     folder.mkdir(parents=True, exist_ok=False)

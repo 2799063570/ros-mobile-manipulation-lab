@@ -119,7 +119,10 @@ private:
                        const std::function<void(std::ostream&)>& append_fields = {},
                        std::uint64_t event_instance = 0);
   bool pickAndPlaceImpl(const aubo_perception::DetectedObject& detected);
-  bool planAndExecuteImpl(const std::string& description, double wrist1_limit);
+  bool planAndExecuteImpl(const std::string& description, double wrist1_limit,
+                          const geometry_msgs::PoseStamped* transfer_goal);
+  bool setSeededIkTarget(const geometry_msgs::PoseStamped& pose, const moveit_msgs::Constraints& constraints,
+                         double timeout);
   bool cartesianToImpl(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete);
   bool commandGripperImpl(double position);
   bool commandInspireGripper(double position);
@@ -128,8 +131,9 @@ private:
                         aubo_perception::DetectedObject& detected);
   bool externalPlan(const moveit_msgs::MotionPlanRequest& request,
                     moveit::planning_interface::MoveGroupInterface::Plan& plan);
-  bool revalidatePlan(const moveit::planning_interface::MoveGroupInterface::Plan& plan,
-                      const moveit_msgs::MotionPlanRequest& request);
+  bool revalidatePlan(moveit::planning_interface::MoveGroupInterface::Plan& plan,
+                      const moveit_msgs::MotionPlanRequest& request,
+                      moveit::planning_interface::MoveGroupInterface::Plan* alternative = nullptr);
   void recordPlan(const moveit::planning_interface::MoveGroupInterface::Plan& plan);
   void recordAudit(const moveit_msgs::PlanningScene& scene, const moveit_msgs::RobotState& start,
                    const moveit_msgs::RobotTrajectory& trajectory,
@@ -186,9 +190,10 @@ private:
                        double& x, double& y);
   bool moveToPreplace(double x, double y, double z, const std::string& category);
   bool moveToPose(const geometry_msgs::PoseStamped& pose, const std::string& description,
-                  bool constrain_pregrasp_wrist1 = false);
+                  bool constrain_pregrasp_wrist1 = false, bool preplace = false);
   bool moveNamed(const std::string& target);
-  bool planAndExecute(const std::string& description, double wrist1_limit = 0.0);
+  bool planAndExecute(const std::string& description, double wrist1_limit = 0.0,
+                      const geometry_msgs::PoseStamped* transfer_goal = nullptr);
   bool usesNativeNsg() const;
   bool executeNsg(const moveit_msgs::RobotTrajectory& trajectory);
   bool cartesianTo(const geometry_msgs::PoseStamped& target_pose,
@@ -234,6 +239,7 @@ private:
 
   ros::Publisher experiment_publisher_, experiment_trajectory_publisher_, experiment_audit_publisher_;
   bool experiment_enabled_{false}, revalidate_trajectories_{false};
+  bool optimize_transfers_{false};
   double trajectory_audit_step_{0.02};
   std::string experiment_run_id_, experiment_condition_, experiment_scene_id_;
   std::string planning_pipeline_, planner_id_, planning_service_;

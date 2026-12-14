@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -13,6 +15,22 @@ spec.loader.exec_module(console)
 
 
 class ConsoleTest(unittest.TestCase):
+    def test_launch_prefix_keeps_node_exit_code_and_other_errors(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            code = ("import sys; print('Error in XmlRpcDispatch::work: error in poll (-1).\\n'*10, end=''); "
+                    "print('PATH_TOLERANCE_VIOLATED'); print('stop', file=sys.stderr); sys.exit(7)")
+            proc = subprocess.run([sys.executable, console.__file__, '--node', sys.executable,
+                                   '-c', code, '__name:=test_node', '__log:='+str(path/'node.log')],
+                                  capture_output=True, timeout=10)
+            self.assertEqual(proc.returncode, 7)
+            self.assertEqual(proc.stdout.count(console.POLL_ERROR), 2)
+            self.assertIn(b'PATH_TOLERANCE_VIOLATED', proc.stdout)
+            self.assertEqual(proc.stderr, b'stop\n')
+            rows = (path/'xmlrpc_poll.jsonl').read_text().splitlines()
+            self.assertEqual(json.loads(rows[-1])['node'], 'test_node')
+            self.assertEqual(json.loads(rows[-1])['total'], 10)
+
     def test_separate_sources_retains_first_periodic_and_final_counts(self):
         with TemporaryDirectory() as tmp:
             out = io.BytesIO()

@@ -112,6 +112,10 @@ install(FILES README.md
 )
 
 if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(transfer_choice_test test/transfer_choice_test.cpp)
+  if(TARGET transfer_choice_test)
+    target_link_libraries(transfer_choice_test ${catkin_LIBRARIES})
+  endif()
   catkin_add_gtest(payload_collision_test test/payload_collision_test.cpp)
   if(TARGET payload_collision_test)
     add_dependencies(payload_collision_test ${catkin_EXPORTED_TARGETS})

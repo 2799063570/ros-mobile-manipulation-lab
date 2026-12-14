@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+  <arg name="console_prefix" default=""/>
   <!-- 从 Gazebo 切换到实机并复用 ROS master 时，清除遗留的仿真时钟设置。
        所有参数均在节点启动前加载，MoveIt 和相机使用系统时间。 -->
   <param name="/use_sim_time" value="false" type="bool"/>
@@ -73,6 +74,7 @@
   <arg name="motion_trace_capacity" default="120000"/>
 
   <include if="$(arg start_robot)" file="$(find aubo_ros_control)/launch/aubo_real_bringup.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="robot_ip" value="$(arg robot_ip)"/>
     <arg name="hybrid_control_enabled" value="$(arg hybrid_control_enabled)"/>
     <arg name="pipeline" value="$(eval 'ompl_nsg' if arg('use_nsg') else 'ompl')"/>
@@ -89,7 +91,7 @@
   </include>
 
   <group if="$(eval arg('use_nsg') and arg('start_nsg_backend'))">
-    <node pkg="nsg_rrt_minimal" type="nsg_moveit_bridge" name="nsg_moveit_bridge" output="screen"/>
+    <node pkg="nsg_rrt_minimal" type="nsg_moveit_bridge" launch-prefix="$(arg console_prefix)" name="nsg_moveit_bridge" output="screen"/>
     <node pkg="nsg_rrt_minimal" type="moveit_backend.py" name="nsg_moveit_backend" output="screen" clear_params="true">
       <param name="device" value="$(arg nsg_device)"/>
       <env name="NSG_GPU_ACCELERATION" value="$(arg nsg_gpu_acceleration)"/>
@@ -120,6 +122,7 @@
     </include>
     <include if="$(eval arg('camera_mount') == 'eye_to_hand')"
              file="$(find aubo_ros_control)/launch/eye_to_hand_camera_real.launch">
+      <arg name="console_prefix" value="$(arg console_prefix)"/>
       <arg name="serial_no" value="$(arg camera_serial_no)"/>
       <arg name="camera_name" value="$(eval arg('camera_namespace').strip('/'))"/>
       <arg name="calibration_file" value="$(arg calibration_file)"/>
@@ -127,10 +130,12 @@
   </group>
 
   <include if="$(arg start_gripper)" file="$(find inspire_gripper)/launch/gripper_control.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="port" value="$(arg gripper_port)"/>
   </include>
 
   <include file="$(find aubo_sorting)/launch/sorting.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="planner_id" value="$(eval 'NSG-RRT-Connect' if arg('use_nsg') and not arg('planning_service') and not arg('planner_id') else arg('planner_id'))"/>
     <arg name="planning_service" value="$(arg planning_service)"/>
     <arg name="experiment_enabled" value="$(arg experiment_enabled)"/>

@@ -1010,8 +1010,15 @@ void AuboHardwareInterface::pollFeedback()
         bool took_over = false;
         {
             std::unique_lock<std::mutex> lock(feedback_mutex_);
-            feedback_ready_.wait_for(lock, std::chrono::milliseconds(5),
-                                     [this] { return !feedback_poll_running_.load(); });
+            // Wake at the actual takeover / rate-limit deadline. In particular
+            // a slow RPC already consumed its period: do not add a 5 ms sleep
+            // before requesting the next sample. Push arrivals are rechecked
+            // under this same lock before fencing the push source.
+            const auto deadline = !feedback_query_authoritative_ && have_feedback_sample_
+                ? last_feedback_sample_ + std::chrono::milliseconds(60) : next_query;
+            feedback_ready_.wait_until(lock, deadline, [this] {
+                return !feedback_poll_running_.load() || !controller_connected_flag_.load();
+            });
             if (!feedback_poll_running_.load() || !controller_connected_flag_.load())
                 break;
             if (Clock::now() < next_query)
@@ -1073,17 +1080,24 @@ void AuboHardwareInterface::pollFeedback()
 bool AuboHardwareInterface::motionFeedbackFresh()
 {
     double age = 0.0;
+    bool query_source = false;
     {
         std::lock_guard<std::mutex> lock(feedback_mutex_);
+        query_source = feedback_query_authoritative_;
         age = have_feedback_sample_ ? std::chrono::duration<double>(
             std::chrono::steady_clock::now() - last_feedback_sample_).count() :
             std::numeric_limits<double>::infinity();
     }
+    if (std::isfinite(age))
+        updateAtomicMax(feedback_age_max_ms_, age * 1000.0);
     if (age >= 0.0 && age <= feedback_timeout_s_)
         return true;
     if (!feedback_timeout_latched_.exchange(true))
-        ROS_ERROR("[AuboHW] 有效关节反馈年龄 %.1f ms 超过 %.1f ms；已锁定停止，SDK 返回或旧推送不续期",
-                  age * 1000.0, feedback_timeout_s_ * 1000.0);
+        ROS_ERROR("[AuboHW] 有效关节反馈年龄 %.1f ms 超过 %.1f ms；已锁定停止，SDK 返回或旧推送不续期 "
+                  "source=%s query_failures=%llu",
+                  age * 1000.0, feedback_timeout_s_ * 1000.0,
+                  query_source ? "query_latched" : (use_realtime_feedback_ ? "push" : "timer_query"),
+                  static_cast<unsigned long long>(feedback_query_failures_.load()));
     controller_connected_flag_.store(false);
     feed_thread_running_.store(false);
     return false;
@@ -1341,6 +1355,7 @@ void AuboHardwareInterface::publishWaypointToRobot()
                     SteadyClock::now() - last_feedback_sample_).count())) : "-1");
         }
         add("feedback_timeout_ms", std::to_string(feedback_timeout_s_ * 1000.0));
+        add("feedback_age_max_ms", std::to_string(feedback_age_max_ms_.exchange(0.0)));
         add("feedback_timeout_latched", feedback_timeout_latched_.load() ? "true" : "false");
         add("feedback_ignored_push_samples_total", std::to_string(ignored_push_samples_.load()));
         add("feedback_query_failures_total", std::to_string(feedback_query_failures_.load()));
