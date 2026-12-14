@@ -1,6 +1,10 @@
 # 连续分拣叠加配置：桌面、抓放高度、类别和观察姿态复用实机任务 YAML。
 # 实例独立编号；实机优先移除上层物体，sort_classes 只筛选允许类别。
 continuous_sorting: true
+# MoveIt 随动碰撞盒，独立于 Gazebo 的 use_grasp_attachment。
+use_payload_collision: true
+payload_touch_links: [Link1, Link2]  # 仅夹指可接触被夹物
+payload_xy_padding: 0.003           # 检测框平面内每侧外扩（m）
 queue_selection_policy: top_first
 queue_stack_overlap: 0.15       # XY 投影交集 / 较小投影面积达到 15% 才判断覆盖。
 queue_stack_height_gap: 0.01    # 表面 Z 高至少 1 cm 的物体覆盖下层；候选目标也会阻挡。

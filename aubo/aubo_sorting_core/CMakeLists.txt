@@ -72,6 +72,7 @@ add_library(color_sorting_task
   src/direct_place.cpp
   src/motion_executor.cpp
   src/grasp_attachment.cpp
+  src/payload_collision.cpp
   src/pick_place.cpp
   src/task_utils.cpp
   src/experiment_events.cpp
@@ -111,6 +112,11 @@ install(FILES README.md
 )
 
 if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(payload_collision_test test/payload_collision_test.cpp)
+  if(TARGET payload_collision_test)
+    add_dependencies(payload_collision_test ${catkin_EXPORTED_TARGETS})
+    target_link_libraries(payload_collision_test ${catkin_LIBRARIES})
+  endif()
   catkin_add_gtest(completion_counts_test test/completion_counts_test.cpp)
   catkin_add_gtest(instance_queue_test test/instance_queue_test.cpp)
   catkin_add_gtest(occlusion_geometry_test test/occlusion_geometry_test.cpp)

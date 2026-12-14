@@ -302,6 +302,18 @@ rosrun aubo_thesis_experiments evaluate_experiment.py events events.jsonl \
 
 ## 固定相机实机连续分拣
 
+在 Linux 工位可用下方入口按场景名生成独立运行编号，默认保留精简记录。第一条 rosrun 仅离线展开参数，第二条启动实机分拣工作台和记录器，由操作者在面板发起动作。不要和原 roslaunch 入口同时启动。
+
+```bash
+source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
+rosrun aubo_thesis_experiments sorting_console.py E4-PILOT --dump-params
+rosrun aubo_thesis_experiments sorting_console.py E4-PILOT
+```
+
+将 `E4-PILOT` 换为本轮布局编号，例如 `E4-01-near`。可追加 `--full` 保存轨迹等明细。该入口沿用交互式 `E4_pilot` 配置，不会自动修改第五章任务单。运行目录位于 `~/aubo_experiments/sorting/<运行编号>/`，实验数据在其 `jsonl/` 目录。
+
+控制台只合并标准输出中整行匹配的 `Error in XmlRpcDispatch::work: error in poll (-1).`。按发送进程保留首条，持续发生时每 10 秒输出累计次数，退出时补记未报告的计数。出现该错误时，运行目录内的 `xmlrpc_poll.jsonl` 记录时间、PID、次数及可读取的进程名、打开的文件描述符数和软上限。标准错误不经合并。该记录不包含系统调用的 errno，无法仅据此确定底层原因。
+
 `run_real_experiment.launch` 复用 `aubo_sorting` 实机场景及队列配置，启动实机驱动、感知、夹爪、RQt、RViz 和实验记录器。启动后由面板操作员发起「前往观察位」和「开始队列分拣」。速度和加速度倍率默认均为 0.50。命令行显式传入的倍率优先，包括旧任务单中的 0.10。
 
 ```bash

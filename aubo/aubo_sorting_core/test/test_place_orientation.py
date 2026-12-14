@@ -37,8 +37,12 @@ struct DetectedObject {
   bool depth_valid=true,grasp_geometry_valid=true;
 };
 }
+namespace moveit_msgs { struct CollisionObject { std::string id; }; struct AttachedCollisionObject { CollisionObject object; }; }
 namespace std_msgs { struct String {std::string data;}; }
 namespace aubo_sorting_core {
+namespace payload {
+bool makeBox(const aubo_perception::DetectedObject&,double,double,moveit_msgs::CollisionObject&) { return true; }
+}
 namespace detail {std::string jsonEscape(const std::string& value){return value;}}
 bool wallSleep(double,const std::atomic<bool>& stop) { return !stop.load(); }
 struct Pose { double x,y,z,angle; };
@@ -66,6 +70,26 @@ struct SortingTask {
   void publishCompletedCounts();
   enum class QueueVisionPhase { MASKED,COLLECT };
   bool lift_ok=true,preplace_ok=true;
+  bool use_payload_collision_=true,payload_pending_=false,attach_ok=true,release_ok=true;
+  int attach_count=0;
+  double payload_xy_padding_=0.003;
+  bool attachForLift(const moveit_msgs::CollisionObject&, moveit_msgs::AttachedCollisionObject& after) {
+    assert(payload_pending_ && gripper.size()==2 && poses.size()==2);
+    after.object.id="restore";
+    ++attach_count;
+    return attach_ok;
+  }
+  bool applyPayload(const moveit_msgs::AttachedCollisionObject&) {
+    assert(payload_pending_ && lift_ok && poses.size()==2);
+    ++attach_count;
+    return true;
+  }
+  bool releasePayload() {
+    assert(gripper.size()==3 && poses.size()==4);
+    if (!release_ok) return false;
+    payload_pending_=false;
+    return true;
+  }
   double lift_angle=0;
   std::vector<Pose> poses;
   std::vector<double> gripper;
@@ -107,6 +131,7 @@ int main() {
       assert(t.completion_counts_.snapshot().at(0).second==1);
       assert(t.completed_counts_publisher_.last.find("\"total\":1")!=std::string::npos);
       assert(t.poses.size()==5);
+      assert(t.attach_count==2 && !t.payload_pending_);
       assert(std::abs(t.poses[0].angle-pickup)<1e-10);
       assert(std::abs(t.poses[1].angle-pickup)<1e-10);
       assert(std::abs(t.lift_angle-pickup)<1e-10);
@@ -123,7 +148,12 @@ int main() {
     }
   }
   object.grasp_angle=.7;
-  SortingTask legacy;assert(legacy.pickAndPlaceImpl(object));
+  SortingTask legacy;legacy.use_payload_collision_=false;assert(legacy.pickAndPlaceImpl(object));
+  assert(legacy.attach_count==0);
+  SortingTask no_scene;no_scene.attach_ok=false;
+  assert(!no_scene.pickAndPlaceImpl(object) && no_scene.payload_pending_ && no_scene.poses.size()==2);
+  SortingTask no_detach;no_detach.release_ok=false;
+  assert(!no_detach.pickAndPlaceImpl(object) && no_detach.payload_pending_ && no_detach.poses.size()==4);
   for (auto p:legacy.poses) assert(std::abs(p.angle-.7)<1e-10);
   // Actual C++ grasp sequence accepts elevated centers only in stack mode.
   object.pose.position.z=.22;
@@ -160,6 +190,7 @@ int main() {
     assert(t.completion_counts_.snapshot().empty());
     assert(t.completed_counts_publisher_.last.empty());
     assert(t.active_grasp_angle_==0.);
+    assert(t.payload_pending_);
     assert(t.gripper.size()==2); // Failed transfer cannot open the gripper.
     assert(t.poses.size()==(fail_lift ? 2u : 3u));
   }

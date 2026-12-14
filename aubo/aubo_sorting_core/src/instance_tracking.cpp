@@ -328,15 +328,18 @@ void SortingTask::processInstanceFrame(const aubo_perception::DetectedObjectArra
     if (!std::isfinite(object.confidence) || object.confidence<0 || object.confidence>1) { valid=false; continue; }
     sample.confidence=object.confidence;
     sample.x = point.x(); sample.y = point.y(); sample.z = point.z();
-    for (const auto& corner:object.footprint.points) {
+    sample.payload = object;
+    for (auto& corner:sample.payload.footprint.points) {
       if (!std::isfinite(corner.x) || !std::isfinite(corner.y) || !std::isfinite(corner.z)) {valid=false; break;}
       const tf::Vector3 projected=source_to_target*tf::Vector3(corner.x,corner.y,corner.z);
       sample.footprint.push_back({{projected.x(),projected.y()}});
+      corner.x=projected.x();
+      corner.y=projected.y();
+      corner.z=projected.z();
     }
     if (!object.footprint.points.empty() && (sample.footprint.size()!=4 || std::abs(signedArea(sample.footprint))<1e-10)) {
       valid=false; continue;
     }
-    sample.payload = object;
     sample.payload.pose.position.x = point.x();
     sample.payload.pose.position.y = point.y();
     sample.payload.pose.position.z = point.z();

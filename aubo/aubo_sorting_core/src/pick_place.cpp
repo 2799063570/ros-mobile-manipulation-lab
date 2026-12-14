@@ -3,6 +3,7 @@
 #include <aubo_sorting_core/placement_height.hpp>
 #include <aubo_sorting_core/gripper_height.hpp>
 #include <aubo_sorting_core/object_support.hpp>
+#include <aubo_sorting_core/payload_collision.hpp>
 #include <algorithm>
 #include <cmath>
 #include <sstream>
@@ -36,6 +37,11 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
       (use_detected_angle_ && !std::isfinite(detected.grasp_angle)))
   {
     setFailure("DETECTION_FAILED", "invalid or unvalidated grasp geometry/height");
+    return false;
+  }
+  moveit_msgs::CollisionObject box;
+  if (use_payload_collision_ && !payload::makeBox(detected,payload_xy_padding_,table_z_,box)) {
+    setFailure("DETECTION_FAILED","invalid footprint, thickness or support for carried collision box");
     return false;
   }
   if (use_detected_width_)
@@ -119,6 +125,7 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
     std::lock_guard<std::mutex> lock(data_mutex_);
     object_model_name = attached_model_; // Plugin resolved the actual same-class model instance.
   }
+  payload_pending_=use_payload_collision_;
   if (!commandGripper(close_command))// 夹爪闭合
   {
     setGraspAttachment(object_model_name, false);// 夹爪闭合失败 释放吸附
@@ -126,11 +133,14 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
   }
   // 夹爪夹紧后目标可能随手移动；此时才排除夹爪附近的检测，防止手中物体重新入队。
   grasp_secured_.store(true);
+  moveit_msgs::AttachedCollisionObject transfer;
+  if (use_payload_collision_ && !attachForLift(box,transfer)) return false;
   publishProgress("LIFT", category);
   if (!wallSleep(0.5, stop_requested_) ||
       !liftWithRecovery(object_x, object_y, category + " lift"))// 抬升到指定高度
     return false;
 
+  if (!transfer.object.id.empty() && !applyPayload(transfer)) return false;
   // From the lifted pose to pre-place, cache other objects.  grasp_secured_
   // keeps the carried object and its camera-ray projection out of the queue.
   setQueueVisionPhase(QueueVisionPhase::COLLECT);
@@ -164,7 +174,7 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
   if (!cartesianTo(makePose(place_x, place_y, place_z), category + " place"))
     return false;
   publishProgress("RELEASE", category);
-  if (!commandGripper(gripper_open_) || !setGraspAttachment(object_model_name, false) || // 夹爪张开 释放吸附
+  if (!commandGripper(gripper_open_) || !releasePayload() || !setGraspAttachment(object_model_name, false) ||
       !wallSleep(0.5, stop_requested_))
     return false;
   publishProgress("RETREAT", category);

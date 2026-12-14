@@ -200,6 +200,12 @@ private:
 
   bool waitForGraspPlugin();
   bool setGraspAttachment(const std::string& model_name, bool attach);
+  bool checkPayloadClear();
+  bool attachForLift(const moveit_msgs::CollisionObject& box,
+                     moveit_msgs::AttachedCollisionObject& restore_after_lift);
+  bool applyPayload(const moveit_msgs::AttachedCollisionObject& payload);
+  bool releasePayload();
+  bool readPayloadScene(moveit_msgs::PlanningScene& scene);
   void releaseAttachedObjectNoWait();
 
   void updateTargetCache(const aubo_perception::DetectedObjectArray& message);
@@ -341,6 +347,13 @@ private:
   int observation_verification_min_frames_{1};
   int target_cache_min_observations_{5};
   bool use_grasp_attachment_{true};
+  bool use_payload_collision_{false};
+  double payload_xy_padding_{0.0};
+  std::vector<std::string> payload_touch_links_;
+  // Only the serialized operation worker writes these. Keep the recovery
+  // interlock if closing, scene synchronization or release was interrupted.
+  bool payload_pending_{false};
+  moveit_msgs::AttachedCollisionObject payload_;
   bool verify_observation_detections_{false};
   bool auto_move_to_observation_{true};
   bool auto_start_{false};

@@ -37,6 +37,13 @@ SortingTask::SortingTask(ros::NodeHandle nh, ros::NodeHandle private_nh)
   arm_.reset(new moveit::planning_interface::MoveGroupInterface(group_name_));// 初始化MoveGroupInterface
   arm_->setEndEffectorLink(end_effector_link_);
   arm_->setPoseReferenceFrame(target_frame_);
+  if (use_payload_collision_) {
+    const auto model = arm_->getRobotModel();
+    if (!model->hasLinkModel(target_frame_) || !model->hasLinkModel(end_effector_link_))
+      throw std::runtime_error("payload collision needs robot links for target frame and TCP");
+    for (const auto& link : payload_touch_links_)
+      if (!model->hasLinkModel(link)) throw std::runtime_error("unknown payload touch link: " + link);
+  }
   if (continuous_sorting_) {
     vertical_reach_ = VerticalReach::fromModel(*arm_->getRobotModel()->getURDF(),
         target_frame_, end_effector_link_, grasp_rpy_[0], grasp_rpy_[1],
@@ -296,7 +303,8 @@ std::pair<bool, std::string> SortingTask::startOperation(
     publishState(state);
     try
     {
-      success = runExperimentStage("operation", stateName(state), operation);
+      success = (state == State::OPENING || checkPayloadClear()) &&
+                runExperimentStage("operation", stateName(state), operation);
     }
     catch (const std::exception& exception)
     {
@@ -445,7 +453,7 @@ bool SortingTask::initialObservationOperation()
 
 bool SortingTask::openOperation()
 {
-  if (!commandGripper(gripper_open_))
+  if (!commandGripper(gripper_open_) || !releasePayload())
     return false;
   std::string model;
   {

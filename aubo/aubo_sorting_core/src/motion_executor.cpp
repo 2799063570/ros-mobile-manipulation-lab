@@ -308,7 +308,7 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
       return false;
     }
   }
-  if ((revalidate_trajectories_ || !planning_service_.empty()) && !revalidatePlan(plan, request)) {
+  if ((payload_pending_ || revalidate_trajectories_ || !planning_service_.empty()) && !revalidatePlan(plan, request)) {
     arm_->clearPoseTargets(); return false;
   }
   recordPlan(plan);
@@ -435,7 +435,7 @@ bool SortingTask::cartesianToImpl(const geometry_msgs::PoseStamped& target_pose,
   moveit::core::robotStateToRobotStateMsg(*start_state, plan.start_state_);
   moveit_msgs::MotionPlanRequest audit_request;
   audit_request.group_name = group_name_;
-  if ((revalidate_trajectories_ || !planning_service_.empty()) && !revalidatePlan(plan, audit_request)) return false;
+  if ((payload_pending_ || revalidate_trajectories_ || !planning_service_.empty()) && !revalidatePlan(plan, audit_request)) return false;
   recordPlan(plan);
   if (stop_requested_.load() || !ros::ok())
     return false;

@@ -1,5 +1,6 @@
 #include <aubo_sorting_core/sorting_task.hpp>
 #include <aubo_sorting_core/trajectory_audit.hpp>
+#include <aubo_sorting_core/payload_collision.hpp>
 #include <moveit_msgs/GetMotionPlan.h>
 #include <moveit_msgs/GetPlanningScene.h>
 #include <moveit/robot_trajectory/robot_trajectory.h>
@@ -33,6 +34,10 @@ bool SortingTask::revalidatePlan(const moveit::planning_interface::MoveGroupInte
     srv.request.components.components = 1023;
     auto client = nh_.serviceClient<moveit_msgs::GetPlanningScene>("/get_planning_scene");
     if (!client.call(srv)) { setFailure("SCENE_AUDIT_FAILED", "cannot fetch PlanningScene"); return false; }
+    if (payload_pending_ && !payload::matches(srv.response.scene,payload_)) {
+      setFailure("PAYLOAD_SCENE_FAILED","carried object changed or missing before execution");
+      return false;
+    }
     planning_scene::PlanningScene scene(arm_->getRobotModel());
     if (!scene.setPlanningSceneMsg(srv.response.scene)) {
       setFailure("SCENE_AUDIT_FAILED", "invalid scene snapshot"); return false;

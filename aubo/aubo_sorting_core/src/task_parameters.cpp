@@ -140,6 +140,14 @@ namespace aubo_sorting_core
     private_nh_.param("target_cache_fallback_delay", target_cache_fallback_delay_, 2.0);
     target_cache_fallback_delay_ = std::max(0.2, target_cache_fallback_delay_);
     private_nh_.param("continuous_sorting", continuous_sorting_, true);
+    private_nh_.param("use_payload_collision", use_payload_collision_, false);
+    if (use_payload_collision_) {
+      private_nh_.param("payload_xy_padding", payload_xy_padding_, 0.0);
+      if (!continuous_sorting_ || height_mode_ != "depth" ||
+          !private_nh_.getParam("payload_touch_links", payload_touch_links_) ||
+          payload_touch_links_.empty() || !std::isfinite(payload_xy_padding_) || payload_xy_padding_ < 0)
+        throw std::runtime_error("payload collision requires continuous depth sorting, finger links and nonnegative padding");
+    }
     private_nh_.param("queue_match_distance", instance_queue_.match_distance, 0.04);
     private_nh_.param("queue_stable_distance", instance_queue_.stable_distance, 0.015);
     private_nh_.param("queue_reserved_distance", instance_queue_.reserved_distance, 0.035);
