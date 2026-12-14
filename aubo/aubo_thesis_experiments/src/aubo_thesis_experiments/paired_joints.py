@@ -8,6 +8,8 @@ import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from .plot_style import ALGORITHM_COLORS, DATA_LINE, REFERENCE_LINE
+
 JOINTS = ('shoulder_joint', 'upperArm_joint', 'foreArm_joint',
           'wrist1_joint', 'wrist2_joint', 'wrist3_joint')
 METHODS = ('nsg', 'rrt_connect')
@@ -619,10 +621,10 @@ def joint_figure(data, language='auto', kind='trajectory', *, width_mm=DEFAULT_P
               else ('Shoulder', 'Upper arm', 'Forearm', 'Wrist 1', 'Wrist 2', 'Wrist 3'))
     quantities = ('期望角', '实测角') if chinese else ('Desired', 'Measured')
     axis_title = '执行时间（秒）' if chinese else 'Execution time (s)'
-    colors = ('#2469A4', '#C75814')
-    styles = ('-', (0, (3, 2)))
+    names = {'nsg': 'NSG-RRT-Connect', 'rrt_connect': 'RRT-Connect'}
+    styles = (REFERENCE_LINE, DATA_LINE) if kind == 'trajectory' else (DATA_LINE,)
     settings = {'font.family': latin_font, 'font.size': 9, 'axes.spines.top': False,
-                'axes.spines.right': False, 'axes.linewidth': 0.6, 'svg.fonttype': 'path',
+                'axes.spines.right': False, 'axes.linewidth': 0.6,
                 'pdf.fonttype': 42, 'pdf.use14corefonts': False, 'mathtext.fontset': 'stix', 'savefig.bbox': None}
     with mpl.rc_context(settings):
         tcp = kind == 'tcp_error'
@@ -646,8 +648,8 @@ def joint_figure(data, language='auto', kind='trajectory', *, width_mm=DEFAULT_P
                             bottom=bottom / height_mm, top=1 - top / height_mm,
                             wspace=column_gap / axis_width, hspace=row_gap / axis_height)
         center = (width_mm + left - right) / (2 * width_mm)
-        handles = [Line2D([], [], color=color, linewidth=1.4, label=name)
-                   for method, color, name in zip(METHODS, colors, ('NSG-RRT-Connect', 'RRT-Connect')) if method in data]
+        handles = [Line2D([], [], color=ALGORITHM_COLORS[method], linewidth=1.4, label=names[method])
+                   for method in METHODS if method in data]
         if kind == 'trajectory':
             handles.extend(Line2D([], [], color='#333333', linestyle=style, linewidth=1.15, label=quantity)
                            for style, quantity in zip(styles, quantities))
@@ -658,7 +660,7 @@ def joint_figure(data, language='auto', kind='trajectory', *, width_mm=DEFAULT_P
                 text.set_fontfamily(label_font)
         x_max = max(rows[-1]['time_s'] for rows in data.values())
         for index, (axis, field, title) in enumerate(zip(axes.flat, series, titles)):
-            for method, color in zip(METHODS, colors):
+            for method in METHODS:
                 if method not in data:
                     continue
                 for segment in split_gaps(data[method]):
@@ -672,10 +674,10 @@ def joint_figure(data, language='auto', kind='trajectory', *, width_mm=DEFAULT_P
                         curves = [[row[f'{field}_actual_rad'] - row[f'{field}_desired_rad'] for row in segment]]
                     for values, style in zip(curves, styles):
                         axis.plot(times, values,
-                                  color=color, linestyle=style, linewidth=1.15,
+                                  color=ALGORITHM_COLORS[method], linestyle=style, linewidth=1.15,
                                   marker='.' if len(segment) == 1 else None, markersize=2)
             if kind != 'trajectory':
-                axis.axhline(0., color='#75808b', linewidth=.65, zorder=1)
+                axis.axhline(0., color='#75808b', linestyle=REFERENCE_LINE, linewidth=.8, zorder=1)
             if field == 'position_error_mm':
                 axis.set_ylim(bottom=0.)
             axis.set_title(title, fontfamily=label_font, fontsize=10.5, pad=5)
@@ -698,6 +700,6 @@ def joint_figure(data, language='auto', kind='trajectory', *, width_mm=DEFAULT_P
 
 def save_figures(data, output, language, kind='trajectory', *, width_mm=DEFAULT_PLOT_WIDTH_MM, height_mm=None):
     with joint_figure(data, language, kind, width_mm=width_mm, height_mm=height_mm) as figure:
-        for fmt, options in (('svg', {}), ('pdf', {}), ('png', {'dpi': 300}), ('tiff', {'dpi': 600})):
+        for fmt, options in (('pdf', {}), ('png', {'dpi': 600}), ('tiff', {'dpi': 600})):
             if fmt in figure.canvas.get_supported_filetypes():
                 figure.savefig(output / f'{PLOT_FILES[kind]}.{fmt}', format=fmt, **options)

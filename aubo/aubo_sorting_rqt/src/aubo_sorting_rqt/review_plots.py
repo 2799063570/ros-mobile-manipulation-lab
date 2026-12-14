@@ -24,6 +24,8 @@ def outcomes(values):
 
 
 def render(log, kind, stream, fmt='png', dpi=155):
+    if fmt not in ('png', 'pdf'):
+        raise ValueError('请选择 PNG 或 PDF 格式。')
     import matplotlib as mpl
     from matplotlib import font_manager
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -39,8 +41,7 @@ def render(log, kind, stream, fmt='png', dpi=155):
     pending = sum('' in v for v in labels)
     titles = ('各类抓取与正确落箱率', '抓放阶段耗时分布', '人工核对结果分布', '逐次控制与人工核对结果', '不可达与失败原因统计')
     with mpl.rc_context({'font.family':font, 'font.size':9.5, 'axes.spines.right':False,
-                         'axes.spines.top':False, 'axes.unicode_minus':False, 'legend.frameon':False,
-                         'svg.fonttype':'path'}):
+                         'axes.spines.top':False, 'axes.unicode_minus':False, 'legend.frameon':False}):
         fig = Figure(figsize=(8.1,4.9))
         FigureCanvasAgg(fig)
         fig.text(.048,.922,titles[kind],fontsize=14,color='#173C57')

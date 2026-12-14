@@ -31,6 +31,12 @@ source devel/setup.bash
 
 视觉和规划在同一秒内多次保存时依次追加 `-02`、`-03`，保留已有数据。旧的 `stats_*`、`video_*` 和 `pair-*` 仍可读取。分拣沿用启动时生成的 `run_id`，同一次启动内多次分拣共用该编号。手工指定的运行编号和命令行工具的显式输出路径保持原样。
 
+### 算法对比图配色
+
+工作台预览和导出图片共用同一套配色。**红色**（`#C52F3E`）表示 GC-YOLO 或 NSG-RRT-Connect，**蓝色**（`#2166AC`）表示 YOLO11n-OBB 或 RRT-Connect。切换运行顺序或只显示一种算法时，颜色保持不变。
+
+数量分布图用同色深浅表示每帧数量，描边标出与参考数量相符的区间。两种算法的预测和实测曲线均为实线，参考数量、期望角和误差零线均为虚线。逐帧数量图用蓝色圆点和红色方点区分重合的预测。原有图片保留原样，重新读取历史批次即可按新配色导出。
+
 ### 首次编译与离线检查
 
 ```bash
@@ -96,7 +102,7 @@ source /home/zlab/aubo/ros_mobile_manipulation_lab/devel/setup.bash
 rosrun aubo_thesis_experiments experiment_workbench.py --vision-plots
 ```
 
-默认搜索 `~/aubo_experiments/detection`。可在 `--vision-plots` 后加批次目录，或在页面选择目录并点「读取数据」。选 CSV 或 JSON 时读取其所在目录的 `frames.csv` 和可用的 `summary.json`。切换批次、置信度阈值和图表即可预览，点「保存图片…」才导出 PNG（600 dpi）、PDF 或 SVG。图片和数据分别保存。
+默认搜索 `~/aubo_experiments/detection`。可在 `--vision-plots` 后加批次目录，或在页面选择目录并点「读取数据」。选 CSV 或 JSON 时读取其所在目录的 `frames.csv` 和可用的 `summary.json`。切换批次、置信度阈值和图表即可预览，点「保存图片…」才导出 PNG（600 dpi）或 PDF。图片和数据分别保存。
 
 按模型和阈值分别计算，每个类别都以本批全部帧为分母，包含零框帧。同一帧出现三瓶时，瓶类的三框区间增加一帧。普通批次可查看各类框数分布、逐帧框数、预测耗时及平均置信度。空检测帧的置信度留空。若批次还含配套的 `evaluation/reference.csv` 和 `evaluation/frames.csv`，可查看每帧匹配件数、逐件匹配率、漏检与多检联合分布。整帧全对要求每件参考物体均匹配且没有多余框。更换摆放后需重新建立逐件参考和匹配记录。
 
@@ -151,9 +157,9 @@ roslaunch aubo_thesis_experiments experiment.launch exp:=1 start_robot:=true sta
 4. 点击「配对规划」，两路规划使用同一完整场景、同一起终点和相同请求预算。界面显示规划耗时、关节空间路径长度或失败原因，也可将所选轨迹发布至 RViz 预览。执行记录采用各自时间化流程，NSG 保留原生样条并加入起步过渡，RRT-Connect 使用 MoveIt 时间化；两路都做轨迹复核。比较执行时长时需计入这些时间化差异。
 5. 如需运动，先复位到共同起点，保持实物和规划场景一致，并让其他运动入口空闲。选择算法后点击「执行所选轨迹」并确认。第一条执行成功并停稳后，可点击「原路返回起点」并单独确认。工作台反向使用最近一次成功执行的时间化轨迹，复核当前终点、场景、碰撞和关节动力学。返回并确认在起点容差内后，再切换算法执行。
 6. 点击「保存规划与执行记录」导出当前配对目录。每个算法保留原始规划、时间化轨迹和路点 CSV。正式执行记录在 `executions/`，返程记录在 `returns/`，均包含控制器原始消息、期望与实测六轴角度的 `feedback.csv` 和执行状态。可用下文的 `plot_paired_joints.py` 分析单路或对照两路。重启工作台后，可通过「打开已保存配对」选择导出目录里的 `pair.json`，继续这组实验。
-7. 在「轨迹可视化」选择单个配对文件夹，或选择包含多组配对的导出目录。工作台默认预览各算法最近一次反馈完整的正向执行。更换执行记录后点「绘制轨迹」。「图形」可切换关节轨迹、关节位置误差和末端位置误差。两类误差均使用同一反馈时刻的实测量减期望量。末端位置由关节角和配对中保存的 URDF 正运动学计算，图中显示基座坐标系的 X/Y/Z 误差与三维误差范数。右侧显示所选执行的路径与跟踪参数。需要导出时点「保存图片…」，可选 PNG、PDF 或 SVG。
+7. 在「轨迹可视化」选择单个配对文件夹，或选择包含多组配对的导出目录。工作台默认预览各算法最近一次反馈完整的正向执行。更换执行记录后点「绘制轨迹」。「图形」可切换关节轨迹、关节位置误差和末端位置误差。两类误差均使用同一反馈时刻的实测量减期望量。末端位置由关节角和配对中保存的 URDF 正运动学计算，图中显示基座坐标系的 X/Y/Z 误差与三维误差范数。右侧显示所选执行的路径与跟踪参数。需要导出时点「保存图片…」，可选 PNG 或 PDF。
 
-「图幅」可按论文的双栏通栏宽度设置毫米尺寸，预览和导出共用同一尺寸。默认宽 170 mm，末端误差图高 82 mm，两类六轴图高 105 mm。宽度应用到所有图，高度按图形单独设置。保存默认选用矢量 SVG，可插入 Word。命令行用 `--width-mm` 和 `--height-mm` 设置相同尺寸。
+「图幅」可按论文的双栏通栏宽度设置毫米尺寸，预览和导出共用同一尺寸。默认宽 170 mm，末端误差图高 82 mm，两类六轴图高 105 mm。宽度应用到所有图，高度按图形单独设置。默认保存为 600 dpi PNG，也可选择矢量 PDF。命令行用 `--width-mm` 和 `--height-mm` 设置相同尺寸。
 
 编译后用新版分拣 RViz 配置打开 RViz，确认 Displays 中已启用「读取实验终点」。已有 RViz 配置也可通过 **Displays → Add → aubo_thesis_experiments → GoalReader** 加入读取插件。RViz 和工作台使用同一个 ROS master。
 
@@ -431,7 +437,7 @@ rosrun aubo_thesis_experiments plot_paired_joints.py "$HOME/e5/scene01_pair01" \
   --nsg-run nsg01 --rrt-run rrt01 --output "$HOME/e5/scene01_pair01_figure"
 ```
 
-可将配对目录复制回分析机，用本包的 `src` 加入 `PYTHONPATH`，直接运行绘图脚本。绘图使用 Python 和 Matplotlib，末端位置计算还使用 NumPy。只有一路执行成功时，只传对应的运行编号。脚本输出六轴曲线、`source_data.csv` 和各关节 RMSE 与峰值误差 `tracking_metrics.csv`。`trajectory_metrics.csv` 记录执行时长、关节路点欧氏长度和控制器指令样条的 RMS jerk。用 `--plot joint_error` 输出六轴关节位置误差图，用 `--plot tcp_error` 输出末端位置误差图和逐时刻误差 `tcp_position_error.csv`。RMS jerk 对六轴和运动时间求均方根，排除起步过渡。图保存为 SVG、PDF 和 PNG，环境支持时也导出 600 dpi TIFF。实线为期望角，虚线为实测角。脚本检查首末反馈距指令起终点在 0.25 s 内，途中采样间隔超过 0.25 s 时断开连线。
+可将配对目录复制回分析机，用本包的 `src` 加入 `PYTHONPATH`，直接运行绘图脚本。绘图使用 Python 和 Matplotlib，末端位置计算还使用 NumPy。只有一路执行成功时，只传对应的运行编号。脚本输出六轴曲线、`source_data.csv` 和各关节 RMSE 与峰值误差 `tracking_metrics.csv`。`trajectory_metrics.csv` 记录执行时长、关节路点欧氏长度和控制器指令样条的 RMS jerk。用 `--plot joint_error` 输出六轴关节位置误差图，用 `--plot tcp_error` 输出末端位置误差图和逐时刻误差 `tcp_position_error.csv`。RMS jerk 对六轴和运动时间求均方根，排除起步过渡。图保存为 PDF 和 600 dpi PNG，环境支持时也导出 600 dpi TIFF。虚线为期望角，实线为实测角。脚本检查首末反馈距指令起终点在 0.25 s 内，途中采样间隔超过 0.25 s 时断开连线。
 
 ## 三维定位、角度和宽度误差
 

@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 from aubo_thesis_experiments.paired_joints import (
     JOINTS, duration_ns, execution_duration, export_feedback, reverse_joint_trajectory, save_json, spline_jerk_rms,
-    spline_polyline_deviation_bound,
+    joint_figure, spline_polyline_deviation_bound,
     synchronize_joint_trajectories, tcp_position_errors, tracking_timing_candidates, trajectory_metrics,
 )
 
@@ -56,6 +56,25 @@ def controller_log():
 
 
 class PairedFeedbackTest(unittest.TestCase):
+    def test_planner_color_matches_legend_for_single_and_reversed_input(self):
+        row = {f'{joint}_{kind}_rad': 0. for joint in JOINTS for kind in ('desired', 'actual')}
+        samples = [dict(row, time_s=t) for t in (0., .05)]
+        expected = {'NSG-RRT-Connect': '#C52F3E', 'RRT-Connect': '#2166AC'}
+        for methods in [('rrt_connect', 'nsg'), ('nsg',), ('rrt_connect',)]:
+            with joint_figure({m: samples for m in methods}, 'en') as fig:
+                legend = fig.legends[0]
+                labels = [text.get_text() for text in legend.get_texts()][:len(methods)]
+                colors = [expected[label] for label in labels]
+                self.assertEqual([line.get_color() for line in legend.get_lines()][:len(methods)], colors)
+                self.assertEqual([line.get_linestyle() for line in legend.get_lines()[-2:]], ['--', '-'])
+                for axis in fig.axes:
+                    self.assertEqual([line.get_linestyle() for line in axis.lines], ['--', '-'] * len(methods))
+                    self.assertEqual([line.get_color() for line in axis.lines],
+                                     [c for c in colors for _ in ('desired', 'actual')])
+            with joint_figure({m: samples for m in methods}, 'en', 'joint_error') as fig:
+                for axis in fig.axes:
+                    self.assertEqual([line.get_linestyle() for line in axis.lines], ['-'] * len(methods) + ['--'])
+
     def test_matches_goal_and_reorders_joints(self):
         trajectory, records = controller_log()
         output = Mock(spec=Path)

@@ -7,7 +7,7 @@ from pathlib import Path
 from python_qt_binding.QtCore import QTimer, Qt
 from python_qt_binding.QtGui import QPixmap
 from python_qt_binding.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog,
-    QHBoxLayout, QHeaderView, QLabel, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
+    QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
     QTabWidget, QVBoxLayout, QWidget)
 
 from .model import DETECTION_MODELS, PHASES
@@ -352,14 +352,21 @@ class ReviewWindow(QWidget):
     def save(self):
         from .review_plots import render
         from tempfile import TemporaryDirectory
-        path, _ = QFileDialog.getSaveFileName(self, '保存图表', str(self.log.path.parent/(self.kind.currentText()+'.pdf')),
-                                              '图表 (*.pdf *.svg *.png)')
+        formats = {'PNG (*.png)': 'png', 'PDF (*.pdf)': 'pdf'}
+        path, selected = QFileDialog.getSaveFileName(self, '保存图表', str(self.log.path.parent/self.kind.currentText()),
+                                                    ';;'.join(formats))
         if not path:
             return
         target = Path(path)
+        if not target.suffix:
+            target = target.with_suffix('.' + formats.get(selected, 'png'))
+            if target.exists() and QMessageBox.question(
+                    self, '覆盖图片', f'是否覆盖 {target.name}？', QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No) != QMessageBox.Yes:
+                return
         fmt = target.suffix[1:].lower()
-        if fmt not in ('pdf','svg','png'):
-            self.status.setText('请在文件名中指定 .pdf、.svg 或 .png')
+        if fmt not in formats.values():
+            self.status.setText('请选择 PNG 或 PDF 格式。')
             return
         try:
             with TemporaryDirectory(dir=target.parent) as tmp:

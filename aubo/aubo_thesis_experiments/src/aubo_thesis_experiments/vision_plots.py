@@ -8,10 +8,10 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from .detection_experiment import MODELS
+from .plot_style import ALGORITHM_COLORS, DATA_LINE, IMAGE_FORMATS, REFERENCE_LINE, count_shades
 from .run_directory import export_run
 
 LABELS = {'bottle': '瓶', 'can': '罐', 'box': '盒'}
-COLORS = ('#1B6097', '#C34E22')
 RAW = {'counts': '各类预测框数量分布', 'series': '逐帧预测框数量', 'latency': '逐帧预测耗时'}
 EVALUATED = {'matched': '每帧匹配件数分布', 'objects': '逐件匹配率', 'errors': '漏检与多检联合分布'}
 COUNT_FILE = 'reference_counts.json'
@@ -195,15 +195,16 @@ def accuracy(data):
 
 
 def _distribution(fig, data, matched):
+    from matplotlib.legend_handler import HandlerTuple
     from matplotlib.transforms import blended_transform_factory
-    from matplotlib.patches import Rectangle
+    from matplotlib.patches import Patch, Rectangle
 
     values = data['matched' if matched else 'counts']
     stats = accuracy(data) if 'targets' in data else {}
     columns = [key for key in ('全部匹配' if matched else '数量相符', '该类全对') if key in stats]
     peak = int(values.max())
     limit = max(3, min(6, peak))
-    palette = ['#E3E8ED', '#D88038', '#7BB7D9', '#174D79', '#008270', '#725399', '#9C3450']
+    palettes = {method: count_shades(method) for method in MODELS}
     left_margin = .276 if stats else .222
     ax = fig.add_axes([left_margin, .211, .958 - left_margin - .128*len(columns), .553])
     transform = blended_transform_factory(fig.transFigure, ax.transData)
@@ -226,16 +227,14 @@ def _distribution(fig, data, matched):
                     fontsize=7.6, color='#52677B', transform=transform)
     labels = []
     for i, cls in enumerate(LABELS.values()):
-        for j, model in enumerate(MODELS.values()):
+        for j, (method, model) in enumerate(MODELS.items()):
             labels.append(model if stats else f'{cls}   {model}')
             freq = np.bincount(np.minimum(values[j, :, i], limit), minlength=limit+1)
             left = 0
             for k, number in enumerate(freq):
                 width = 100 * number / data['n']
                 pooled = k == limit and peak > limit
-                label = ('≥' if pooled else '') + str(k)
-                ax.barh(i*2+j, width, left=left, height=.67, color=palette[k],
-                        label=label if not (i or j) else None)
+                ax.barh(i*2+j, width, left=left, height=.67, color=palettes[method][k])
                 if stats and number and not pooled and k == data['targets'][i]:
                     # Two contrasting strokes keep the highlight visible on every fill.
                     for color, weight in (('#132D40', 2.3), ('white', .85)):
@@ -247,12 +246,17 @@ def _distribution(fig, data, matched):
                 left += width
     ax.set_yticks(range(6))
     ax.set_yticklabels(labels)
+    for tick, method in zip(ax.get_yticklabels(), list(MODELS) * len(LABELS)):
+        tick.set_color(ALGORITHM_COLORS[method])
     ax.set(ylim=(5.55,-.55), xlim=(0,100), xlabel='帧占比（%）')
     for y in (1.5, 3.5):
         ax.axhline(y, color='#ADBBC6', lw=.5)
-    ax.legend(ncol=limit+1, loc='lower center', bbox_to_anchor=(.5,1.01), borderaxespad=0,
+    handles = [tuple(Patch(facecolor=palettes[m][k]) for m in MODELS) for k in range(limit+1)]
+    counts = [('≥' if k == limit and peak > limit else '') + str(k) for k in range(limit+1)]
+    ax.legend(handles, counts, handler_map={tuple: HandlerTuple(ndivide=None, pad=0)},
+              ncol=limit+1, loc='lower center', bbox_to_anchor=(.5,1.01), borderaxespad=0,
               columnspacing=.75, handlelength=1.2, handletextpad=.35, fontsize=8.6)
-    note = '色块表示每帧' + ('匹配件数' if matched else '预测框数') + '，数字为帧数。'
+    note = '深浅表示每帧' + ('匹配件数' if matched else '预测框数') + '，数字为帧数。'
     if stats:
         note += '描边标出与应有数量相符的色块。' if peak <= limit else '合并区间不描边，右侧按原始数值统计。'
     if data['references']:
@@ -265,20 +269,23 @@ def _distribution(fig, data, matched):
 
 
 def _errors(fig, data):
+    from matplotlib.colors import LinearSegmentedColormap
     missed = len(data['references']) - data['hits'].sum(axis=2)
     extra = data['extra']
     nx, ny = [min(9, max(3, int(arr.max())+1)) for arr in (extra, missed)]
     fig.subplots_adjust(left=.10, right=.965, bottom=.18, top=.80, wspace=.31)
-    for j, (ax, model) in enumerate(zip(fig.subplots(1, 2), MODELS.values())):
+    for j, (ax, method) in enumerate(zip(fig.subplots(1, 2), MODELS)):
+        color = ALGORITHM_COLORS[method]
+        cmap = LinearSegmentedColormap.from_list(method, ['#FFFFFF', color])
         table = np.zeros((ny, nx), dtype=int)
         np.add.at(table, (np.minimum(missed[j],ny-1),np.minimum(extra[j],nx-1)), 1)
-        ax.imshow(table, vmin=0, vmax=data['n'], cmap='Blues', aspect='auto')
+        ax.imshow(table, vmin=0, vmax=data['n'], cmap=cmap, aspect='auto')
         for y, x in np.ndindex(table.shape):
             val = table[y, x]
-            ax.text(x, y, str(val), color='white' if val > data['n']*.55 else '#20364C',
+            ax.text(x, y, str(val), color='white' if val > data['n']*.75 else '#10263B',
                     ha='center', va='center', fontsize=8.5)
-        ax.set(title=f"{model}    整帧全对 {table[0,0]}/{data['n']}",
-               xlabel='多检框数（FP）', ylabel='漏检件数（FN）')
+        ax.set_title(f"{MODELS[method]}    整帧全对 {table[0,0]}/{data['n']}", color=color)
+        ax.set(xlabel='多检框数（FP）', ylabel='漏检件数（FN）')
         for axis, size, peak in [(ax.xaxis, nx, extra.max()), (ax.yaxis, ny, missed.max())]:
             axis.set_ticks(range(size))
             axis.set_ticklabels([('≥' if v == size-1 and peak >= size else '') + str(v)
@@ -293,7 +300,7 @@ def _curves(fig, data, kind):
     fig.subplots_adjust(left=.13, right=.956, bottom=.19 if kind == 'latency' else .15, top=.817, hspace=.28)
     n = data['n']
     for k, ax in enumerate(axes):
-        for j, (model, color) in enumerate(zip(MODELS.values(), COLORS)):
+        for j, (method, model) in enumerate(MODELS.items()):
             if many:
                 y = data['counts'][j,:,k]
                 ax.set_ylabel(list(LABELS.values())[k]+'（框）')
@@ -306,14 +313,19 @@ def _curves(fig, data, kind):
                 y = data['times'][j]
                 ax.set_ylabel('预测耗时（ms）')
                 model += f'   均值 {y.mean():.2f}    P95 {np.percentile(y,95):.2f} ms'
-            ax.plot(np.arange(n), y, lw=1, color=color, ls='--' if j else '-',
-                    marker='.' if n < 20 else None, label=model)
+            # Stagger markers on equal counts without offsetting the observations.
+            step = max(2, n // 12)
+            ax.plot(np.arange(n), y, lw=1, color=ALGORITHM_COLORS[method], ls=DATA_LINE,
+                    marker=({'gc_yolo': 's', 'yolo11n': 'o'}[method] if many else '.' if n < 20 else None),
+                    markevery=(j * (step // 2), step) if many and n >= 20 else None,
+                    markersize=3.3, label=model)
         if many:
             peak = max(1, data['counts'][:,:,k].max())
             if 'targets' in data:
                 expected = data['targets'][k]
                 peak = max(peak, expected)
-                ax.axhline(expected, color='#00745A', lw=1.3, ls=':', label='参考数量')
+                ax.axhline(expected, color='#00745A', lw=2.4, ls=REFERENCE_LINE,
+                           zorder=1.9, label='参考数量')
                 ax.set_ylabel(f'{list(LABELS.values())[k]}（框）\n参考 {expected} 件')
             ax.set_ylim(-.2, peak+.35)
         ax.grid(axis='y')
@@ -326,6 +338,8 @@ def _curves(fig, data, kind):
 
 
 def render(data, kind, stream, fmt='png', dpi=180):
+    if fmt not in IMAGE_FORMATS.values():
+        raise ValueError('请选择 PNG 或 PDF 格式。')
     import matplotlib as mpl
     from matplotlib import font_manager
     from matplotlib.figure import Figure
@@ -338,8 +352,7 @@ def render(data, kind, stream, fmt='png', dpi=180):
         raise ValueError('请先安装中文字体，例如 Noto Serif CJK')
     with mpl.rc_context({'font.family': family, 'font.size': 9, 'axes.spines.top': False,
                          'axes.spines.right': False, 'axes.linewidth': .6, 'legend.frameon': False,
-                         'axes.unicode_minus': False, 'grid.color': '#DCE4EA', 'grid.linewidth': .5,
-                         'svg.fonttype': 'path'}):
+                         'axes.unicode_minus': False, 'grid.color': '#DCE4EA', 'grid.linewidth': .5}):
         fig = Figure(figsize=(7.1, 4.6))
         FigureCanvasAgg(fig)
         title = data['charts'][kind]
@@ -356,11 +369,11 @@ def render(data, kind, stream, fmt='png', dpi=180):
         elif kind == 'objects':
             ax = fig.add_axes([.108,.18,.85,.62])
             x = np.arange(len(data['references']))
-            for j, (model, color) in enumerate(zip(MODELS.values(),COLORS)):
+            for j, (method, model) in enumerate(MODELS.items()):
                 positions = x+(j-.5)*.42
                 totals = data['hits'][j].sum(axis=0)
                 rates = 100 * totals / data['n']
-                ax.bar(positions, rates, width=.40, color=color, label=model)
+                ax.bar(positions, rates, width=.40, color=ALGORITHM_COLORS[method], label=model)
                 if len(x) <= 12:
                     for pos, rate, total in zip(positions, rates, totals):
                         ax.text(pos, rate+1.5, str(total), ha='center', va='bottom',

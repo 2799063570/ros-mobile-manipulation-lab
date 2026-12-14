@@ -19,6 +19,28 @@ from aubo_thesis_experiments.video_experiment import compare_video, fixed_statis
 
 
 class DetectionExperimentTest(unittest.TestCase):
+    def test_model_colors_follow_labels_even_when_order_changes(self):
+        from matplotlib.colors import to_hex
+        from matplotlib.figure import Figure
+        data = dict(n=2, times=np.ones((2, 2)), counts=np.full((2, 2, 3), 4),
+                    references=[{'id': 'test'}], hits=np.ones((2, 2, 1), dtype=int),
+                    extra=np.zeros((2, 2), dtype=int), targets=[4, 4, 4])
+        expected = {'GC-YOLO': '#c52f3e', 'YOLO11n-OBB': '#2166ac'}
+        for models in (vision_plots.MODELS, dict(reversed(list(vision_plots.MODELS.items())))):
+            with patch.object(vision_plots, 'MODELS', models):
+                for kind in ('latency', 'series', 'confidence'):
+                    fig = Figure()
+                    vision_plots._curves(fig, dict(data, confidence=data['times']), kind)
+                    for ax in fig.axes:
+                        self.assertEqual([line.get_linestyle() for line in ax.lines],
+                                         ['-', '-', '--'] if kind == 'series' else ['-', '-'])
+                        for line in ax.lines[:2]:
+                            self.assertEqual(to_hex(line.get_color()), expected[line.get_label().split()[0]])
+                fig = Figure()
+                vision_plots._errors(fig, data)
+                for axis in fig.axes:
+                    self.assertEqual(to_hex(axis.images[0].cmap(1.)), expected[axis.get_title().split()[0]])
+
     @patch('aubo_thesis_experiments.run_directory.datetime')
     def test_local_time_names_duplicate_saves_and_legacy_pairs(self, clock):
         clock.now.return_value = datetime(2026, 12, 14, 9, 5, 7)

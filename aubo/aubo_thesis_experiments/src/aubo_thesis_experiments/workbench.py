@@ -43,6 +43,7 @@ from .paired_joints import (
     read_json, save_json, tcp_position_errors, trajectory_metrics,
 )
 from .ros_codec import to_dict
+from .plot_style import IMAGE_FORMATS
 from .run_directory import export_run, run_path
 from .srv import ReadRvizGoal
 
@@ -1053,7 +1054,7 @@ class PlanningTab(ExperimentTab):
 
 
 class TrajectoryPlotTab(ExperimentTab):
-    FORMATS = {'SVG (*.svg)': 'svg', 'PDF (*.pdf)': 'pdf', 'PNG (*.png)': 'png'}
+    FORMATS = IMAGE_FORMATS
     METRICS = (
         ('规划耗时 (s)', 'planning_wall_s', '.3f'),
         ('指令时长 (s)', 'command_duration_s', '.3f'),
@@ -1335,19 +1336,19 @@ class TrajectoryPlotTab(ExperimentTab):
         kind = self.plot_kind.currentData()
         width_mm, height_mm = self.figure_size(kind)
         filename, selected_filter = QFileDialog.getSaveFileName(
-            self, '保存轨迹图片', str(self.pair / (PLOT_FILES[kind] + '.svg')), ';;'.join(self.FORMATS))
+            self, '保存轨迹图片', str(self.pair / PLOT_FILES[kind]), ';;'.join(self.FORMATS))
         if not filename:
             return
         path = Path(filename)
         if not path.suffix:
-            path = path.with_suffix('.' + self.FORMATS.get(selected_filter, 'svg'))
+            path = path.with_suffix('.' + self.FORMATS.get(selected_filter, 'png'))
             if path.exists() and QMessageBox.question(self, '覆盖图片', f'是否覆盖 {path.name}？',
                                                        QMessageBox.Yes | QMessageBox.No,
                                                        QMessageBox.No) != QMessageBox.Yes:
                 return
         fmt = path.suffix[1:].lower()
         if fmt not in self.FORMATS.values():
-            self.status.setText('请选择 PNG、PDF 或 SVG 格式。')
+            self.status.setText('请选择 PNG 或 PDF 格式。')
             return
         data = self.data
 
@@ -1355,7 +1356,7 @@ class TrajectoryPlotTab(ExperimentTab):
             with TemporaryDirectory(prefix='.joint-plot-', dir=path.parent) as temp:
                 output = Path(temp) / path.name
                 with PLOT_LOCK, joint_figure(data, kind=kind, width_mm=width_mm, height_mm=height_mm) as figure:
-                    figure.savefig(output, format=fmt, dpi=300)
+                    figure.savefig(output, format=fmt, dpi=600)
                 output.replace(path)
             return path
 
@@ -1363,7 +1364,7 @@ class TrajectoryPlotTab(ExperimentTab):
 
 
 class VisionPlotTab(ExperimentTab):
-    FORMATS = {'PNG (*.png)': 'png', 'PDF (*.pdf)': 'pdf', 'SVG (*.svg)': 'svg'}
+    FORMATS = IMAGE_FORMATS
 
     def __init__(self, root, cache=None):
         super().__init__()
@@ -1622,7 +1623,7 @@ class VisionPlotTab(ExperimentTab):
                 return
         fmt = path.suffix.lower()[1:]
         if fmt not in self.FORMATS.values():
-            self.status.setText('请选择 PNG、PDF 或 SVG 格式。')
+            self.status.setText('请选择 PNG 或 PDF 格式。')
             return
 
         def write():
