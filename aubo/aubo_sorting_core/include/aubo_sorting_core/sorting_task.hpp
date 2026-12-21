@@ -124,8 +124,11 @@ private:
   bool setSeededIkTarget(const geometry_msgs::PoseStamped& pose, const moveit_msgs::Constraints& constraints,
                          double timeout);
   bool cartesianToImpl(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete);
-  bool commandGripperImpl(double position);
-  bool commandInspireGripper(double position);
+  bool commandGripperImpl(double position, const std::string& category);
+  bool commandInspireGripper(double position, const std::string& category);
+  bool checkInspireGrip(const std::string& stage, int motion, int opening);
+  bool verifyInspireGrip(const std::string& stage);
+  bool verifyPickSite(const aubo_perception::DetectedObject& detected);
   bool refreshOctomapImpl();
   bool waitForObjectImpl(const std::string& category, const ros::WallTime& not_before,
                         aubo_perception::DetectedObject& detected);
@@ -133,7 +136,8 @@ private:
                     moveit::planning_interface::MoveGroupInterface::Plan& plan);
   bool revalidatePlan(moveit::planning_interface::MoveGroupInterface::Plan& plan,
                       const moveit_msgs::MotionPlanRequest& request,
-                      moveit::planning_interface::MoveGroupInterface::Plan* alternative = nullptr);
+                      moveit::planning_interface::MoveGroupInterface::Plan* alternative = nullptr,
+                      std::string* rejected_path = nullptr);
   void recordPlan(const moveit::planning_interface::MoveGroupInterface::Plan& plan);
   void recordAudit(const moveit_msgs::PlanningScene& scene, const moveit_msgs::RobotState& start,
                    const moveit_msgs::RobotTrajectory& trajectory,
@@ -199,7 +203,7 @@ private:
   bool cartesianTo(const geometry_msgs::PoseStamped& target_pose,
                    const std::string& description, bool require_complete = false);
   bool liftWithRecovery(double x, double y, const std::string& description);
-  bool commandGripper(double position);
+  bool commandGripper(double position, const std::string& category = {});
   bool addTableCollision();
   bool refreshOctomap();
 
@@ -240,6 +244,7 @@ private:
   ros::Publisher experiment_publisher_, experiment_trajectory_publisher_, experiment_audit_publisher_;
   bool experiment_enabled_{false}, revalidate_trajectories_{false};
   bool optimize_transfers_{false};
+  int pregrasp_audit_retries_{0};
   double trajectory_audit_step_{0.02};
   std::string experiment_run_id_, experiment_condition_, experiment_scene_id_;
   std::string planning_pipeline_, planner_id_, planning_service_;
@@ -266,7 +271,14 @@ private:
   ros::ServiceClient inspire_open_limit_client_, inspire_current_open_client_;
   std::string gripper_backend_;
   int inspire_speed_{500}, inspire_force_{100};
+  std::map<std::string,int> inspire_force_by_class_;
   int inspire_open_tolerance_{5};
+  int inspire_min_closure_{50}, inspire_max_drift_{30};
+  int inspire_initial_opening_{-1};
+  double inspire_minimum_{0}, inspire_maximum_{0};
+  bool inspire_hold_{false}, inspire_load_pending_{false}, inspire_verify_vision_{false};
+  double inspire_vision_timeout_{1.5}, inspire_match_xy_{0.025}, inspire_match_z_{0.010};
+  double fingertip_offset_{0}, minimum_grasp_overlap_{0};
   double inspire_motion_timeout_{5.0};
   std::vector<ros::ServiceServer> services_;
   std::unique_ptr<dynamic_reconfigure::Server<SortingTaskConfig>> reconfigure_server_;

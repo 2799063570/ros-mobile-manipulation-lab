@@ -70,6 +70,12 @@ struct SortingTask {
   void publishCompletedCounts();
   enum class QueueVisionPhase { MASKED,COLLECT };
   bool lift_ok=true,preplace_ok=true;
+  bool inspire_verify_vision_=false;
+  double minimum_grasp_overlap_=0, fingertip_offset_=0;
+  std::string gripper_backend_="trajectory",fail_at;
+  bool verifyInspireGrip(const std::string& stage) {return fail_at!=stage;}
+  bool verifyPickSite(const aubo_perception::DetectedObject&) {return fail_at!="vision";}
+  template<typename... Args> void experimentEvent(Args...) {}
   bool use_payload_collision_=true,payload_pending_=false,attach_ok=true,release_ok=true;
   int attach_count=0;
   double payload_xy_padding_=0.003;
@@ -99,7 +105,10 @@ struct SortingTask {
   void publishProgress(const std::string&,const std::string&) {}
   void setQueueVisionPhase(QueueVisionPhase) {}
   bool validateReservedTarget() { return true; }
-  bool commandGripper(double q) { gripper.push_back(q); return true; }
+  bool commandGripper(double q, const std::string& category={}) {
+    assert(q==gripper_open_ ? category.empty() : category=="box");
+    gripper.push_back(q); return true;
+  }
   bool setGraspAttachment(const std::string&,bool) { return true; }
   Pose makePose(double x,double y,double z) { return {x,y,z,active_grasp_angle_}; }
   bool moveToPose(Pose p,const std::string& stage,bool=false) {
@@ -148,6 +157,18 @@ int main() {
     }
   }
   object.grasp_angle=.7;
+  for (auto stage:{"before_lift","after_lift","vision","before_transfer","preplace"}) {
+    SortingTask t;t.gripper_backend_="inspire";t.inspire_verify_vision_=true;t.fail_at=stage;
+    assert(!t.pickAndPlaceImpl(object));
+    assert(t.gripper.size()==2 && t.payload_pending_ && t.completed_counts_publisher_.last.empty());
+    assert(t.attach_count==(t.fail_at=="before_lift" ? 0 : 2));
+    assert(t.poses.size()==(t.fail_at=="preplace" ? 3u : 2u));
+  }
+  SortingTask short_reach;short_reach.gripper_backend_="inspire";short_reach.minimum_gripper_height_=.06;
+  short_reach.fingertip_offset_=.018;short_reach.minimum_grasp_overlap_=.005;
+  assert(!short_reach.pickAndPlaceImpl(object) && short_reach.gripper.empty() && short_reach.poses.empty());
+  short_reach.fingertip_offset_=.022;
+  assert(short_reach.pickAndPlaceImpl(object));
   SortingTask legacy;legacy.use_payload_collision_=false;assert(legacy.pickAndPlaceImpl(object));
   assert(legacy.attach_count==0);
   SortingTask no_scene;no_scene.attach_ok=false;

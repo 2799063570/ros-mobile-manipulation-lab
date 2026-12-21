@@ -13,6 +13,7 @@
   <arg name="revalidate_trajectories" default="false"/>
   <arg name="trajectory_audit_step" default="0.02"/>
   <!-- 固定 AUBO i5 + RealSense D435i 实机分拣总入口；不会启动 Gazebo。 -->
+  <arg name="arm_backend" default="ros_control" doc="ros_control 使用现有 JTC，official 使用 AUBO 轨迹控制器移植版"/>
   <arg name="robot_ip" default="192.168.1.2"/>
   <!-- Reuse an already running real hardware/MoveIt session. -->
   <arg name="start_robot" default="true"/>
@@ -76,6 +77,7 @@
   <include if="$(arg start_robot)" file="$(find aubo_ros_control)/launch/aubo_real_bringup.launch">
     <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="robot_ip" value="$(arg robot_ip)"/>
+    <arg name="arm_backend" value="$(arg arm_backend)"/>
     <arg name="hybrid_control_enabled" value="$(arg hybrid_control_enabled)"/>
     <arg name="pipeline" value="$(eval 'ompl_nsg' if arg('use_nsg') else 'ompl')"/>
     <arg name="use_rviz" value="$(arg rviz)"/>

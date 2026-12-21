@@ -9,6 +9,29 @@
 namespace inspire_gripper
 {
 
+    // A partial or stale reply must never be decoded as a fresh position.
+    static bool readReply(serial::Serial *port, const std::vector<uint8_t>& request,
+                          size_t bytes, std::vector<uint8_t>& input)
+    {
+        const auto deadline = ros::WallTime::now() + ros::WallDuration(0.5);
+        while (ros::ok() && input.size() < bytes && ros::WallTime::now() < deadline)
+        {
+            std::vector<uint8_t> part;
+            port->read(part, bytes - input.size());
+            input.insert(input.end(), part.begin(), part.end());
+        }
+        if (input.size() == bytes && input[2] == request[2] &&
+            input[3] + 5u == bytes && input[4] == request[4])
+        {
+            uint8_t checksum = 0;
+            for (size_t i = 2; i + 1 < bytes; ++i) checksum += input[i];
+            if (checksum == input.back()) return true;
+        }
+        ROS_ERROR("Gripper: invalid or missing reply to 0x%02X (%zu/%zu bytes)",
+                  request[4], input.size(), bytes);
+        return false;
+    }
+
 	gripper_serial::gripper_serial(ros::NodeHandle *nh) :
 		act_position_(-1),
 		gripper_state_(0xff),
@@ -582,6 +605,7 @@ namespace inspire_gripper
 
 
 		//Send message to the module
+		port->flushInput();
 		port->write(output);
 
 
@@ -600,36 +624,12 @@ namespace inspire_gripper
 			ROS_INFO_STREAM("Write: " << s1);
 
 
-		/*std::vector<uint8_t> input;
-
-
-		while (input.empty()) {
-			port->read(input, (size_t)64);
-		}
-
-
-		std::string s2;
-		for (int i = 0; i < input.size(); ++i)
-		{
-			char str[16];
-			sprintf(str, "%02X", input[i]);
-			s2 = s2 + str + " ";
-		}
-		if (test_flags == 1)
-			ROS_INFO_STREAM("Read: " << s2);
-                
-		int temp[10] = { 0 };
-		for (int j = 0; j < 1; j++)
-			temp[j] = input[5];
-		if (temp[0] == 1)
-			return true;
-		else
-			return false;*/
-                return true;
+		std::vector<uint8_t> input;
+		return readReply(port, output, 7, input) && input[5] == 1;
 	}
 
 	//读取开口限位
-	void gripper_serial::getOpenlimit(serial::Serial *port)
+	bool gripper_serial::getOpenlimit(serial::Serial *port)
 	{
 		std::vector<uint8_t> output;
 		//message from master to module
@@ -649,6 +649,7 @@ namespace inspire_gripper
 		//Add checksum to the output buffer
 		output.push_back(check_num & 0xff);
 		//Send message to the module 
+		port->flushInput();
 		port->write(output);
 
 
@@ -668,11 +669,7 @@ namespace inspire_gripper
 
 		//Read response
 		std::vector<uint8_t> input;
-		while (input.empty())
-		{
-			port->read(input, (size_t)64);
-		}
-
+		if (!readReply(port, output, 10, input)) return false;
 
 		std::string s2;
 		for (int i = 0; i < input.size(); ++i)
@@ -693,11 +690,11 @@ namespace inspire_gripper
 		ROS_INFO_STREAM("gripper: openmax: " << temp[0] << " " << "gripper: openmin: " << temp[1]);
 		openmax = float(temp[0]);
 		openmin = float(temp[1]);
-		//return(act_position_);
+		return true;
 	}
 
 	//读取当前开口
-	void gripper_serial::getCopen(serial::Serial *port)
+	bool gripper_serial::getCopen(serial::Serial *port)
 
 	{
 		std::vector<uint8_t> output;
@@ -718,6 +715,7 @@ namespace inspire_gripper
 		//Add checksum to the output buffer
 		output.push_back(check_num & 0xff);
 		//Send message to the module 
+		port->flushInput();
 		port->write(output);
 
 
@@ -737,11 +735,7 @@ namespace inspire_gripper
 
 		//Read response
 		std::vector<uint8_t> input;
-		while (input.empty())
-		{
-			port->read(input, (size_t)64);
-		}
-
+		if (!readReply(port, output, 8, input)) return false;
 
 		std::string s2;
 		for (int i = 0; i < input.size(); ++i)
@@ -761,7 +755,7 @@ namespace inspire_gripper
 
 		ROS_INFO_STREAM("gripper: current open: " << temp[0]);
 		curopen = float(temp[0]);
-		//return(act_position_);
+		return true;
 	}
 
 	//读取当前状态
@@ -795,6 +789,7 @@ namespace inspire_gripper
 		output.push_back(check_num & 0xff);
 		//Send message to the module 
 
+		port->flushInput();
 		port->write(output);
 
 		ros::Duration(0.015).sleep();
@@ -812,16 +807,7 @@ namespace inspire_gripper
 
 		//Read response
 		std::vector<uint8_t> input;
-		const ros::WallTime deadline = ros::WallTime::now() + ros::WallDuration(0.5);
-        while (ros::ok() && input.size() < 13 && ros::WallTime::now() < deadline)
-        {
-            std::vector<uint8_t> part;
-            port->read(part, (size_t)64);
-            input.insert(input.end(), part.begin(), part.end());
-        }
-        if (input.size() < 13)
-            return 0xff;
-
+		if (!readReply(port, output, 13, input)) return 0xff;
 
 		std::string s2;
 		for (int i = 0; i < input.size(); ++i)
@@ -865,6 +851,7 @@ namespace inspire_gripper
 		int state;
 		state = input[5];
         motion_state_ = state;
+        state_opening_ = curopen;
 
 
 		if (state == 1)
@@ -1221,15 +1208,11 @@ namespace inspire_gripper
 	//运动持续抓取
 	bool gripper_serial::moveMinHoldCallback(inspire_gripper::move_minhold::Request &req, inspire_gripper::move_minhold::Response &res)
 	{
-		if (req.power >= 50 && req.power <= 1000)
-		{
-			;
-		}
-		else
+		if (req.power < 50 || req.power > 1000)
 		{
 			ROS_WARN("Gripper: power error!");
 			res.moveminhold_accepted = false;
-			//return false;
+			return true;
 		}
 
 		if (req.speed >= 1 && req.speed <= 1000)
@@ -1248,7 +1231,7 @@ namespace inspire_gripper
 	bool gripper_serial::getOpenlimitCallback(inspire_gripper::get_openlimit::Request &req, inspire_gripper::get_openlimit::Response &res)
 	{
 		ROS_INFO("Gripper: Get openlimit request recieved");
-		getOpenlimit(com_port_);
+        if (!getOpenlimit(com_port_)) return false;
 		res.openmax = openmax;
 		res.openmin = openmin;
 		return true;
@@ -1260,13 +1243,21 @@ namespace inspire_gripper
 		ROS_INFO
 		("Gripper: Get Currentopen request recieved");
 
-		getCopen(com_port_);
+        if (!getCopen(com_port_)) return false;
 
 		res.curopen = curopen;
 		return true;
 	}
 
 	//读取当前状态
+    bool gripper_serial::getGripStateCallback(get_grip_state::Request &, get_grip_state::Response &res)
+    {
+        res.error_code = getState(com_port_);
+        res.motion_state = res.error_code == 0 ? motion_state_ : -1;
+        res.opening = res.error_code == 0 ? state_opening_ : -1;
+        return true;
+    }
+
 	bool gripper_serial::getStateCallback(inspire_gripper::get_state::Request &req, inspire_gripper::get_state::Response &res)
 	{
 		ROS_INFO

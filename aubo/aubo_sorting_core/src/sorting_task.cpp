@@ -6,8 +6,9 @@
 #include "task_utils.hpp"
 #include <inspire_gripper/move_max.h>
 #include <inspire_gripper/move_min.h>
+#include <inspire_gripper/move_minhold.h>
 #include <inspire_gripper/set_es.h>
-#include <inspire_gripper/get_state.h>
+#include <inspire_gripper/get_grip_state.h>
 #include <inspire_gripper/get_openlimit.h>
 #include <inspire_gripper/get_copen.h>
 #include <std_msgs/Bool.h>
@@ -65,8 +66,10 @@ SortingTask::SortingTask(ros::NodeHandle nh, ros::NodeHandle private_nh)
   else
   {
     inspire_open_client_ = nh_.serviceClient<inspire_gripper::move_max>("/inspire_gripper/move_max");
-    inspire_close_client_ = nh_.serviceClient<inspire_gripper::move_min>("/inspire_gripper/move_min");
-    inspire_state_client_ = nh_.serviceClient<inspire_gripper::get_state>("/inspire_gripper/get_state");
+    inspire_close_client_ = inspire_hold_ ?
+        nh_.serviceClient<inspire_gripper::move_minhold>("/inspire_gripper/move_minhold") :
+        nh_.serviceClient<inspire_gripper::move_min>("/inspire_gripper/move_min");
+    inspire_state_client_ = nh_.serviceClient<inspire_gripper::get_grip_state>("/inspire_gripper/get_grip_state");
     inspire_stop_client_ = nh_.serviceClient<inspire_gripper::set_es>("/inspire_gripper/set_es");
     inspire_open_limit_client_ = nh_.serviceClient<inspire_gripper::get_openlimit>("/inspire_gripper/get_openlimit");
     inspire_current_open_client_ = nh_.serviceClient<inspire_gripper::get_copen>("/inspire_gripper/get_copen");
@@ -247,7 +250,8 @@ void SortingTask::initialize()
         inspire_current_open_client_.waitForExistence(ros::Duration(gripper_server_timeout_))))// 等待夹爪动作服务器启动
   {
     busy_.store(false);
-    publishState(State::ERROR, "gripper action server unavailable");
+    publishState(State::ERROR, gripper_client_ ? "gripper action server unavailable" :
+        "Inspire services unavailable, check gripper driver and /inspire_gripper/get_grip_state");
     return;
   }
   if (!addTableCollision()) // 添加桌子到规划场景中

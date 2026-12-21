@@ -310,6 +310,19 @@ rosrun aubo_thesis_experiments make_experiment_matrix.py \
 
 ## 输出与统计
 
+### 预抓取轨迹复核
+
+实机交互试跑中，本次启动的 MoveIt 使用 OMPL 的 `longest_valid_segment_fraction=0.005`。
+`maximum_waypoint_distance=0.0` 取消额外的固定间距限制，避免过密的路点导致五次样条整段降速。
+执行前的独立场景复核仍使用 `trajectory_audit_step=0.02`，速度、加速度和加加速度限制保持不变。
+空爪接近目标时，若受腕关节约束的 OMPL 轨迹在途中碰撞或违反路径约束，默认最多额外规划两次。
+每次重新检查预留目标、更新起点、重新获取场景，并按原目标和约束完整复核。只执行通过复核的轨迹。
+可用 `pregrasp_audit_retries:=0` 关闭，支持 0 到 3。固定对照实验默认关闭重规划，复用外部 MoveIt 时不改其参数。
+
+起点、首路点衔接、终点、关节限位、场景读取或执行异常均停止。已夹持时不自动重试或释放。
+即使采用精简记录，也可在 `events.jsonl` 中搜索 `audit_replan` 和 `SCENE_AUDIT_FAILED`，
+查看被拒轨迹的采样位置、碰撞对或关节约束信息。轨迹段从 0 开始，0 表示实测起点到首路点。
+
 日常实机试跑默认使用精简模式。下表列出两个模式的区别，后面的文件清单按完整模式说明。
 
 | 记录模式 | 保存内容 | 用途 |
@@ -351,7 +364,9 @@ rosrun aubo_thesis_experiments sorting_console.py E4-PILOT
 
 场景名可省略，默认 `fixed_cell`。也可将 `E4-PILOT` 换为本轮布局编号，例如 `E4-01-near`。可追加 `--full` 保存轨迹等明细。该入口沿用交互式 `E4_pilot` 配置，不会自动修改第五章任务单。运行目录位于 `~/aubo_experiments/sorting/<运行编号>/`，实验数据在其 `jsonl/` 目录。
 
-各分拣记录入口都合并标准输出中整行匹配的 `Error in XmlRpcDispatch::work: error in poll (-1).`。按进程保留首条，持续发生时每 10 秒输出累计次数，退出时补记未报告的计数。标准错误和其他信息原样输出。直接用 `roslaunch` 时，原生节点的统计保存在本次 ROS 日志目录，默认可从 `~/.ros/log/latest/xmlrpc_poll.jsonl` 查看。可传 `filter_xmlrpc:=false` 查看原始输出。`sorting_console.py` 则在外层统一处理，将同名诊断文件写在实验运行目录。只有捕获到该错误时才会生成文件。诊断包含时间、PID、次数及可读取的进程名、文件描述符数和软上限。它不包含系统调用的 errno，无法仅据此判定网络故障。
+各分拣记录入口都合并标准输出中整行匹配的 `Error in XmlRpcDispatch::work: error in poll (-1).`。按进程保留首条，持续发生时每 10 秒输出累计次数，退出时补记未报告的计数。控制台也会过滤本机 RRTConnect 的固定 `hello world` 测试行，保留警告、标准错误和原始 rosout 日志。直接用 `roslaunch` 时，原生节点的统计保存在本次 ROS 日志目录，默认可从 `~/.ros/log/latest/xmlrpc_poll.jsonl` 查看。可传 `filter_xmlrpc:=false` 查看原始输出。`sorting_console.py` 则在外层统一处理，将同名诊断文件写在实验运行目录。只有捕获到该错误时才会生成文件。诊断包含时间、PID、次数及可读取的进程名、文件描述符数和软上限。它不包含系统调用的 errno，无法仅据此判定网络故障。
+
+即使在精简模式下，记录器收到控制器拒绝结果及匹配的目标时，也会将该条轨迹作为 `controller_rejected_trajectory` 写入 `events.jsonl`。用 `goal_id` 与 `controller_result.error_string` 对照，可定位越限的关节和时间。
 
 若控制器返回错误或拒绝执行，记录器将最近收到的最多 5 条硬件诊断摘要保存在 `events.jsonl` 中对应的 `controller_result.recent_flow_diagnostics`。检查采样时间、反馈年龄、指令队列、TCP 往返时间和重传计数，结合 `algorithm_history.csv` 确认故障发生时的实际倍率。控制器成功时不写入这些摘要。如果没有收到诊断消息，该字段为空缺。确认触发原因时以首条 `AuboJTC` 或 `AuboHW` 错误及控制器结果为准。
 
@@ -363,9 +378,16 @@ roslaunch aubo_thesis_experiments run_real_experiment.launch
 
 各分拣记录入口都按启动时的本机时间生成 `sorting-年月日时分秒`，例如 `sorting-20261214085424`。一次启动对应一个运行编号，同一进程内多次点击分拣共用该编号。已有目录不会覆盖。
 
+选择实验 2 用 `experiment.launch exp:=2`。`run_id:=2` 会将运行编号固定为 `2`。如果 `~/aubo_experiments/sorting/2/jsonl` 已存在，即使事件文件为空，记录器也会退出，roslaunch 随后关闭整组节点。日常重启时省略 `run_id` 和 `output_dir` 即可自动生成新目录。
+
+结束实验时，关闭 RQt 分拣主面板或在启动终端按一次 Ctrl+C，等 roslaunch 输出 `done` 后再启动下一轮。分拣任务或记录器进程退出也会触发整组关闭。面板打开的核对窗口会一起退出。只关 RViz 或单个核对窗口不会结束实验。使用 `rqt:=false` 时请从启动终端退出。其他终端已启动并由本轮复用的节点和 ROS master 保持运行。
+
+默认使用 `arm_backend:=ros_control`。切换到 [AUBO 轨迹控制器移植版](../aubo_official_controller/README.md) 时，在启动命令中传入 `arm_backend:=official`，使用 `sorting_console.py` 时传入 `--arm-backend official`。两种模式复用同一套 MoveIt 规划限值和 SDK 通信。移植版取消正在执行的轨迹时会锁停并退出整组实机节点。实验清单中的 `metadata.arm_backend` 标明所选后端，复用外部驱动时记为 `external`。
+
 | launch 参数 | 默认行为 | 什么时候填写 |
 | --- | --- | --- |
 | `run_id` | 自动生成 | 任务单有指定的唯一编号时传入 |
+| `arm_backend` | `ros_control` | 用 `official` 测试移植的 AUBO 轨迹执行。切换前先退出本轮 |
 | `scene_id` | `fixed_cell` | 按布局分组时加 `scene_id:=E4-01-near` 等标签，同一布局重复试验可复用。标签不会改变实际障碍物或分拣参数 |
 | `record_mode` | 日常 `E4_pilot` 试跑用 `compact`，带任务单或其他实验条件默认 `full` | 需要逐帧检测、队列、关节和轨迹明细时加 `record_mode:=full` |
 | `optimize_transfers` | 默认跟随 `interactive`，交互式试跑开启 | 做原始 OMPL 对照时加 `optimize_transfers:=false` |

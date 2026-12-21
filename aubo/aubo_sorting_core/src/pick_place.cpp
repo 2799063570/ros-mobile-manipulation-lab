@@ -12,6 +12,74 @@ namespace aubo_sorting_core
 {
 using detail::wallSleep;
 
+// Inspect raw, source-stamped frames while association is still masked. A
+// missing detection alone cannot establish that the fingers have a load.
+bool SortingTask::verifyPickSite(const aubo_perception::DetectedObject& detected)
+{
+  const auto deadline=ros::WallTime::now()+ros::WallDuration(inspire_vision_timeout_);
+  auto last=ros::Time::now();
+  const auto& original=detected.pose.position;
+  const double surface=original.z+0.5*detected.object_height;
+  int matches=0, clear=0, frames=0;
+  int invalid_frames=0, uncertain_frames=0, matched_frames=0, best_clear=0;
+  while (wallSleep(.02,stop_requested_) && ros::WallTime::now()<deadline) {
+    aubo_perception::DetectedObjectArrayConstPtr frame;
+    {
+      std::lock_guard<std::mutex> lock(data_mutex_);
+      frame=detections_;
+    }
+    if (!frame || frame->header.stamp<=last) continue;
+    const auto now=ros::Time::now();
+    if (frame->header.stamp>now) continue;
+    last=frame->header.stamp;
+    if ((now-last).toSec()>queue_frame_max_age_ || !frame->observation_valid ||
+        frame->sensor_frame.empty() || frame->header.frame_id!=target_frame_) {
+      ++invalid_frames;
+      clear=matches=0;
+      continue;
+    }
+    ++frames;
+    bool present=false, uncertain=false;
+    for (const auto& item:frame->objects) {
+      if (objectCategory(item)!=objectCategory(detected)) continue;
+      const auto& p=item.pose.position;
+      if (!item.depth_valid || !std::isfinite(p.x) || !std::isfinite(p.y) ||
+          !std::isfinite(p.z) || !std::isfinite(item.object_height) || item.object_height<=0) {
+        uncertain=true;
+        continue;
+      }
+      if (std::hypot(p.x-original.x,p.y-original.y)<=inspire_match_xy_ &&
+          std::abs(p.z+0.5*item.object_height-surface)<=inspire_match_z_) {
+        present=true;
+        break;
+      }
+    }
+    matches=present ? matches+1 : 0;
+    clear=present || uncertain ? 0 : clear+1;
+    if (present) ++matched_frames;
+    else if (uncertain) ++uncertain_frames;
+    best_clear=std::max(best_clear,clear);
+    if (matches>=2 || clear>=3) break;
+  }
+  if (stop_requested_.load() || !ros::ok()) return false;
+  const std::string result=matches>=2 ? "target_remains" : (clear>=3 ? "no_match" : "inconclusive");
+  experimentEvent("grasp_check","pick_site",objectCategory(detected),result,0,0,0,
+      [&](std::ostream& out) {
+        out << ",\"frames\":" << frames << ",\"consecutive_matches\":" << matches
+            << ",\"invalid_frames\":" << invalid_frames << ",\"uncertain_frames\":" << uncertain_frames
+            << ",\"matched_frames\":" << matched_frames << ",\"best_clear\":" << best_clear
+            << ",\"consecutive_clear\":" << clear << ",\"surface_z\":" << surface;
+      });
+  if (clear>=3) return true;
+  std::ostringstream detail;
+  detail << (matches>=2 ? "抬升后连续两帧在原位检测到同类同高度目标" :
+                          "抬升后视觉复核超时，缺少连续有效观测")
+         << " | valid=" << frames << " invalid=" << invalid_frames << " uncertain=" << uncertain_frames
+         << " matches=" << matched_frames << " best_clear=" << best_clear << "/3";
+  setFailure("GRASP_UNCONFIRMED",detail.str());
+  return false;
+}
+
 bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detected)
 {
   // Only a failed pick/place owns attachment cleanup. Other operations cannot release it.
@@ -75,6 +143,32 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
     setFailure("DETECTION_FAILED", error.what());
     return false;
   }
+  if (gripper_backend_=="inspire") {
+    const double surface=center_z+height/2;
+    const double nominal=center_z+tcp_center_offset;
+    const double required=std::max(0.,grasp_z-surface+minimum_grasp_overlap_);
+    ROS_INFO("Grasp height nominal=%.1f actual_target=%.1f clamp=%.1f required_tip_offset=%.1f mm",
+             nominal*1000,grasp_z*1000,(grasp_z-nominal)*1000,required*1000);
+    const bool has_width=detected.grasp_geometry_valid && std::isfinite(detected.grasp_width) &&
+                         detected.grasp_width>0;
+    if (has_width) ROS_INFO("Detected grasp width=%.1f mm",detected.grasp_width*1000);
+    experimentEvent("grasp_geometry","pregrasp",category,"planned",0,0,0,
+        [&](std::ostream& out) {
+          out << ",\"surface_z\":" << surface << ",\"nominal_tcp_z\":" << nominal
+              << ",\"tcp_z\":" << grasp_z << ",\"required_tip_offset_m\":" << required;
+          if (has_width) out << ",\"detected_grasp_width_m\":" << detected.grasp_width;
+        });
+    if (minimum_grasp_overlap_>0 &&
+        (height<minimum_grasp_overlap_ || fingertip_offset_<required)) {
+      setFailure("GRASP_HEIGHT_FAILED","目标过薄或 TCP 高度下限导致指尖覆盖不足，请核对标定");
+      return false;
+    }
+    if (inspire_verify_vision_ && (!detected.depth_valid || !std::isfinite(detected.object_height) ||
+                                   detected.object_height<=0 || height_mode_!="depth")) {
+      setFailure("DETECTION_FAILED","视觉复核需要有效目标深度和厚度");
+      return false;
+    }
+  }
   // 短边为夹爪闭合方向；grasp_rpy.yaw 用于补偿 TCP 与夹爪轴的标定偏差。
   active_grasp_angle_ = use_detected_angle_ ? detected.grasp_angle : 0.0;
   const auto reset_angle = [this](void*) { active_grasp_angle_ = 0.0; };
@@ -126,21 +220,31 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
     object_model_name = attached_model_; // Plugin resolved the actual same-class model instance.
   }
   payload_pending_=use_payload_collision_;
-  if (!commandGripper(close_command))// 夹爪闭合
+  if (!commandGripper(close_command,category))// 夹爪闭合
   {
     setGraspAttachment(object_model_name, false);// 夹爪闭合失败 释放吸附
     return false;
+  }
+  if (gripper_backend_=="inspire") {
+    publishProgress("VERIFY_GRASP",category);
+    if (!wallSleep(.5,stop_requested_) || !verifyInspireGrip("before_lift")) return false;
   }
   // 夹爪夹紧后目标可能随手移动；此时才排除夹爪附近的检测，防止手中物体重新入队。
   grasp_secured_.store(true);
   moveit_msgs::AttachedCollisionObject transfer;
   if (use_payload_collision_ && !attachForLift(box,transfer)) return false;
   publishProgress("LIFT", category);
-  if (!wallSleep(0.5, stop_requested_) ||
+  if ((gripper_backend_!="inspire" && !wallSleep(0.5, stop_requested_)) ||
       !liftWithRecovery(object_x, object_y, category + " lift"))// 抬升到指定高度
     return false;
 
   if (!transfer.object.id.empty() && !applyPayload(transfer)) return false;
+  if (gripper_backend_=="inspire") {
+    publishProgress("VERIFY_LIFT",category);
+    if (!verifyInspireGrip("after_lift")) return false;
+    if (inspire_verify_vision_ && (!verifyPickSite(detected) || !verifyInspireGrip("before_transfer")))
+      return false;
+  }
   // From the lifted pose to pre-place, cache other objects.  grasp_secured_
   // keeps the carried object and its camera-ray projection out of the queue.
   setQueueVisionPhase(QueueVisionPhase::COLLECT);
@@ -170,6 +274,7 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
       !moveToPreplace(place_x, place_y, preplace_z, category))  // 移动到目标放置位置上方
     return false;
   setQueueVisionPhase(QueueVisionPhase::MASKED);
+  if (!verifyInspireGrip("preplace")) return false;
   publishProgress("PLACE", category);
   if (!cartesianTo(makePose(place_x, place_y, place_z), category + " place"))
     return false;

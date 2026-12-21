@@ -40,6 +40,7 @@ add_service_files(FILES set_openlimit.srv
                         get_openlimit.srv
                         get_copen.srv
                         get_state.srv
+                        get_grip_state.srv
                         set_es.srv
                         set_param.srv
                         set_frsvd.srv

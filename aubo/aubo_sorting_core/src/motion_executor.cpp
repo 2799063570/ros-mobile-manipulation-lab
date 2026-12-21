@@ -1,11 +1,13 @@
 #include <aubo_sorting_core/sorting_task.hpp>
 #include "task_utils.hpp"
+#include "cartesian_timing.hpp"
 #include <aubo_sorting_core/height_recovery.hpp>
 #include <actionlib_msgs/GoalStatus.h>
 #include <inspire_gripper/move_max.h>
 #include <inspire_gripper/move_min.h>
+#include <inspire_gripper/move_minhold.h>
 #include <inspire_gripper/set_es.h>
-#include <inspire_gripper/get_state.h>
+#include <inspire_gripper/get_grip_state.h>
 #include <inspire_gripper/get_openlimit.h>
 #include <inspire_gripper/get_copen.h>
 #include <control_msgs/JointTolerance.h>
@@ -339,11 +341,48 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
         alternative.trajectory_.joint_trajectory, search_s, wrist1_limit);
   }
   if (stop_requested_.load() || !ros::ok()) { arm_->clearPoseTargets(); return false; }
-  if ((payload_pending_ || revalidate_trajectories_ || !planning_service_.empty()) &&
-      !revalidatePlan(plan, request, prefer_alternative ? &alternative : nullptr)) {
-    arm_->clearPoseTargets(); return false;
+  int replans=0;
+  if (payload_pending_ || revalidate_trajectories_ || !planning_service_.empty()) {
+    // Only the constrained pre-grasp approach supplies a positive wrist1 limit.
+    // Never reissue an execution, a Cartesian move, or a motion with a possible load.
+    const auto pipeline=arm_->getPlanningPipelineId();
+    const bool can_replan=wrist1_limit>0 && !payload_pending_ && !inspire_load_pending_ &&
+        !grasp_secured_.load() && planning_service_.empty() &&
+        (pipeline.empty() ? arm_->getDefaultPlanningPipelineId() : pipeline)=="ompl";
+    std::string rejected;
+    while (!revalidatePlan(plan,request,replans==0 && prefer_alternative ? &alternative : nullptr,
+                           can_replan && replans<pregrasp_audit_retries_ ? &rejected : nullptr)) {
+      if (!can_replan || replans>=pregrasp_audit_retries_ || rejected.empty() ||
+          stop_requested_.load() || !ros::ok() || !validateReservedTarget()) {
+        arm_->clearPoseTargets();
+        return false;
+      }
+      ++replans;
+      ROS_WARN_STREAM(description << " rejected before execution: " << rejected
+                      << ". Replanning " << replans << "/" << pregrasp_audit_retries_);
+      experimentEvent("audit_replan","PREGRASP",rejected,"retry",0,0,0,
+          [&](std::ostream& out) { out << ",\"retry\":" << replans; });
+      arm_->setStartStateToCurrentState();
+      moveit::planning_interface::MoveGroupInterface::Plan replacement;
+      const bool ok=runExperimentStage("planning",description,[&]() {
+        return !stop_requested_.load() && ros::ok() &&
+            arm_->plan(replacement)==moveit::planning_interface::MoveItErrorCode::SUCCESS;
+      });
+      if (!ok || replacement.trajectory_.joint_trajectory.points.empty() ||
+          !transfer::wristWithinLimit(replacement.trajectory_.joint_trajectory,wrist1_limit)) {
+        arm_->clearPoseTargets();
+        if (!stop_requested_.load()) setFailure("PLANNING_FAILED",description+" replan failed or violated wrist1 limit");
+        return false;
+      }
+      if (stop_requested_.load() || !ros::ok() || !validateReservedTarget()) {
+        arm_->clearPoseTargets();
+        return false;
+      }
+      // Preserve the original TCP goal and path constraints for the fresh scene audit.
+      plan=std::move(replacement);
+    }
   }
-  if (compare) {
+  if (compare && replans==0) {
     const double selected_s = plan.trajectory_.joint_trajectory.points.back().time_from_start.toSec();
     const bool shortened = selected_s < original_s;
     if (prefer_alternative) reason = shortened ? "shorter" : "audit_rejected";
@@ -470,6 +509,28 @@ bool SortingTask::cartesianToImpl(const geometry_msgs::PoseStamped& target_pose,
     setFailure("PLANNING_FAILED", "empty Cartesian path to " + description);
     return false;
   }
+  if (nh_.param<std::string>("/aubo_i5/aubo_hw_node/arm_backend", "") == "official")
+  {
+    try
+    {
+      std::vector<std::pair<double, double>> limits;
+      for (const auto& name : trajectory.joint_trajectory.joint_names)
+      {
+        const auto& bounds = arm_->getRobotModel()->getVariableBounds(name);
+        if (!bounds.velocity_bounded_ || !bounds.acceleration_bounded_)
+          throw std::invalid_argument("missing dynamics limits for "+name);
+        limits.emplace_back(bounds.max_velocity_, bounds.max_acceleration_);
+      }
+      const double factor = retimeCartesianSpline(trajectory.joint_trajectory, limits);
+      ROS_INFO("Cartesian quintic time factor %.4f, first waypoint %.3f s", factor,
+               trajectory.joint_trajectory.points.front().time_from_start.toSec());
+    }
+    catch (const std::exception& e)
+    {
+      setFailure("PLANNING_FAILED", "Cartesian timing for "+description+": "+e.what());
+      return false;
+    }
+  }
   ROS_INFO("Retimed Cartesian path to %s: %.2f s at velocity scale %.2f",
            description.c_str(), trajectory.joint_trajectory.points.back().time_from_start.toSec(),
            velocity_scaling_);
@@ -524,7 +585,7 @@ bool SortingTask::liftWithRecovery(double x, double y, const std::string& descri
   return result == HeightAttemptResult::Succeeded;
 }
 
-bool SortingTask::commandInspireGripper(double position)
+bool SortingTask::commandInspireGripper(double position, const std::string& category)
 {
   if (stop_requested_.load()) return false;
   const bool opening=std::isfinite(position) && std::abs(position-gripper_open_)<1e-6;
@@ -534,35 +595,61 @@ bool SortingTask::commandInspireGripper(double position)
     return false;
   }
   bool accepted=false;
-  double maximum=0, last_open=std::numeric_limits<double>::quiet_NaN();
-  if (opening)
-  {
-    inspire_gripper::get_openlimit limits;
-    if (!inspire_open_limit_client_.call(limits) || !std::isfinite(limits.response.openmax) ||
-        !std::isfinite(limits.response.openmin) || limits.response.openmin<0 ||
-        limits.response.openmax>1000 || limits.response.openmax<=limits.response.openmin) {
-      setFailure("GRIPPER_FAILED","Cannot read valid Inspire opening limits");
-      return false;
-    }
-    maximum=limits.response.openmax;
-    if (stop_requested_.load()) return false;
+  double last_open=std::numeric_limits<double>::quiet_NaN();
+  inspire_gripper::get_openlimit limits;
+  if (!inspire_open_limit_client_.call(limits) || !std::isfinite(limits.response.openmax) ||
+      !std::isfinite(limits.response.openmin) || limits.response.openmin<0 ||
+      limits.response.openmax>1000 || limits.response.openmax<=limits.response.openmin) {
+    setFailure("GRIPPER_FAILED","Cannot read valid Inspire opening limits");
+    return false;
+  }
+  inspire_maximum_=limits.response.openmax;
+  inspire_minimum_=limits.response.openmin;
+  if (stop_requested_.load()) return false;
+  if (opening) {
     inspire_gripper::move_max request;
     request.request.speed=inspire_speed_;
     accepted=inspire_open_client_.call(request) && request.response.movemax_accepted;
   }
   else {
-    inspire_gripper::move_min request;
-    request.request.speed=inspire_speed_;
-    request.request.power=inspire_force_;
-    accepted=inspire_close_client_.call(request) && request.response.movemin_accepted;
+    if (inspire_maximum_-inspire_minimum_ <= inspire_min_closure_+inspire_open_tolerance_) {
+      setFailure("GRIPPER_FAILED","Inspire limits leave no valid grasp opening");
+      return false;
+    }
+    // Even a failed service call may have reached the hardware.
+    inspire_load_pending_=true;
+    inspire_initial_opening_=-1;
+    const auto selected=inspire_force_by_class_.find(category);
+    const int force=selected==inspire_force_by_class_.end() ? inspire_force_ : selected->second;
+    ROS_INFO_STREAM("Inspire close class=" << category << " power=" << force << " speed=" << inspire_speed_);
+    experimentEvent("gripper_command","close",category,inspire_hold_ ? "move_minhold" : "move_min",0,0,0,
+        [&](std::ostream& out) {
+          out << ",\"requested_power\":" << force << ",\"requested_speed\":" << inspire_speed_;
+        });
+    if (stop_requested_.load()) return false;
+    if (inspire_hold_) {
+      inspire_gripper::move_minhold request;
+      request.request.speed=inspire_speed_;
+      request.request.power=force;
+      accepted=inspire_close_client_.call(request) && request.response.moveminhold_accepted;
+    } else {
+      inspire_gripper::move_min request;
+      request.request.speed=inspire_speed_;
+      request.request.power=force;
+      accepted=inspire_close_client_.call(request) && request.response.movemin_accepted;
+    }
   }
   if (!accepted) {
-    setFailure("GRIPPER_FAILED","Inspire command rejected");
+    if (!opening && inspire_hold_) {
+      inspire_gripper::set_es stop;
+      inspire_stop_client_.call(stop);
+    }
+    setFailure("GRIPPER_FAILED","Inspire command rejected or not acknowledged");
     return false;
   }
   const auto deadline=ros::WallTime::now()+ros::WallDuration(inspire_motion_timeout_);
   while (wallSleep(.1,stop_requested_) && ros::WallTime::now()<deadline) {
-    inspire_gripper::get_state status;
+    inspire_gripper::get_grip_state status;
     if (!inspire_state_client_.call(status) || status.response.error_code!=0) break;
     const int motion=status.response.motion_state;
     if (opening && motion==1) {
@@ -570,28 +657,94 @@ bool SortingTask::commandInspireGripper(double position)
       if (!inspire_current_open_client_.call(actual) || !std::isfinite(actual.response.curopen) ||
           actual.response.curopen<0 || actual.response.curopen>1000) break;
       last_open=actual.response.curopen;
-      if (std::abs(last_open-maximum)<=inspire_open_tolerance_) {
+      if (std::abs(last_open-inspire_maximum_)<=inspire_open_tolerance_) {
+        inspire_load_pending_=false;
         grasp_secured_.store(false);
-        ROS_INFO_STREAM("Inspire fully open: current="<<last_open<<", maximum="<<maximum);
+        ROS_INFO_STREAM("Inspire fully open: current="<<last_open<<", maximum="<<inspire_maximum_);
         return !stop_requested_.load();
       }
     }
-    else if (!opening && (motion==2 || motion==6)) return !stop_requested_.load();
+    else if (!opening && (motion==2 || motion==6))
+      return checkInspireGrip("close",motion,status.response.opening);
   }
   inspire_gripper::set_es stop;
   inspire_stop_client_.call(stop);
   std::ostringstream reason;
   reason<<"Inspire "<<(opening ? "full-open":"close")<<" failed or timed out";
-  if (opening && std::isfinite(last_open)) reason<<": current="<<last_open<<", maximum="<<maximum;
+  if (opening && std::isfinite(last_open)) reason<<": current="<<last_open<<", maximum="<<inspire_maximum_;
   setFailure("GRIPPER_FAILED",reason.str());
   return false;
 }
 
-bool SortingTask::commandGripperImpl(double position)
+bool SortingTask::checkInspireGrip(const std::string& stage, int motion, int opening)
+{
+  if (stop_requested_.load()) return false;
+  std::string reason;
+  if (motion<0) reason="夹爪状态回读失败或设备报错";
+  else if (motion==2) reason="夹爪已完全闭合，疑似夹空";
+  else if (motion!=6) reason="未能确认力控夹持状态";
+  else if (opening>inspire_maximum_) reason="开度越界，超过全开限位，未确认夹指收拢";
+  else if (opening<inspire_minimum_) reason="开度越界，低于全闭限位";
+  else if (opening<=inspire_minimum_+inspire_open_tolerance_) reason="接近全闭，疑似夹空";
+  else if (inspire_maximum_-opening<inspire_min_closure_) reason="接近全开，闭合行程不足";
+  else if (inspire_initial_opening_>=0 && std::abs(opening-inspire_initial_opening_)>inspire_max_drift_)
+    reason="夹持开度变化过大，疑似滑脱";
+  if (reason.empty() && inspire_initial_opening_<0) inspire_initial_opening_=opening;
+  // The 0x41 state frame remains authoritative. Use 0xD9 only to diagnose
+  // suspicious force stops, never to override the failure or retry a close.
+  const bool recheck=stage=="close" && motion==6 && !reason.empty();
+  double readback=-1;
+  if (recheck && !stop_requested_.load()) {
+    inspire_gripper::get_copen actual;
+    if (inspire_current_open_client_.call(actual) && std::isfinite(actual.response.curopen))
+      readback=actual.response.curopen;
+  }
+  const double max_grip_opening=inspire_maximum_-inspire_min_closure_;
+  experimentEvent("grasp_check",stage,reason,reason.empty() ? "passed" : "failed",0,0,0,
+      [&](std::ostream& out) {
+        out << ",\"motion_state\":" << motion << ",\"opening\":" << opening
+            << ",\"initial_opening\":" << inspire_initial_opening_
+            << ",\"openmin\":" << inspire_minimum_ << ",\"openmax\":" << inspire_maximum_
+            << ",\"max_grip_opening\":" << max_grip_opening;
+        if (recheck) {
+          out << ",\"opening_readback\":";
+          if (readback>=0) out << readback;
+          else out << "null";
+        }
+      });
+  std::ostringstream detail;
+  detail << stage << " motion=" << motion << " opening=" << opening;
+  if (recheck) {
+    detail << " readback=";
+    if (readback>=0) detail << readback;
+    else detail << "unavailable";
+    detail << " max_grip_opening=" << max_grip_opening;
+  }
+  if (inspire_initial_opening_>=0) detail << " initial=" << inspire_initial_opening_;
+  detail << " limits=[" << inspire_minimum_ << "," << inspire_maximum_ << "]";
+  if (!reason.empty()) {
+    setFailure("GRASP_UNCONFIRMED",reason+" | "+detail.str());
+    return false;
+  }
+  ROS_INFO_STREAM("Inspire grasp check " << detail.str());
+  return !stop_requested_.load();
+}
+
+bool SortingTask::verifyInspireGrip(const std::string& stage)
+{
+  if (gripper_backend_!="inspire") return true;
+  if (stop_requested_.load()) return false;
+  inspire_gripper::get_grip_state status;
+  if (!inspire_state_client_.call(status) || status.response.error_code!=0)
+    return checkInspireGrip(stage,-1,-1);
+  return checkInspireGrip(stage,status.response.motion_state,status.response.opening);
+}
+
+bool SortingTask::commandGripperImpl(double position, const std::string& category)
 {
   // 通过action通信请求夹爪的控制器执行目标位置
   if (stop_requested_.load()) return false;
-  if (gripper_backend_=="inspire") return commandInspireGripper(position);
+  if (gripper_backend_=="inspire") return commandInspireGripper(position,category);
   control_msgs::FollowJointTrajectoryGoal goal;
   goal.trajectory.joint_names = {"joint1", "joint2"};
   const auto current = arm_->getCurrentState(2.0);

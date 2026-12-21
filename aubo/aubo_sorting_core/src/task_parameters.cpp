@@ -23,6 +23,24 @@ namespace aubo_sorting_core
     private_nh_.param("inspire_force", inspire_force_, 100);
     private_nh_.param("inspire_motion_timeout", inspire_motion_timeout_, 5.0);
     private_nh_.param("inspire_open_tolerance", inspire_open_tolerance_, 5);
+    private_nh_.param("inspire_min_closure", inspire_min_closure_, 50);
+    private_nh_.param("inspire_max_drift", inspire_max_drift_, 30);
+    private_nh_.param("inspire_hold", inspire_hold_, false);
+    private_nh_.param("inspire_verify_vision", inspire_verify_vision_, false);
+    private_nh_.param("inspire_vision_timeout", inspire_vision_timeout_, 1.5);
+    private_nh_.param("inspire_match_xy", inspire_match_xy_, .025);
+    private_nh_.param("inspire_match_z", inspire_match_z_, .010);
+    private_nh_.param("fingertip_offset", fingertip_offset_, 0.);
+    private_nh_.param("minimum_grasp_overlap", minimum_grasp_overlap_, 0.);
+    if (inspire_min_closure_ <= inspire_open_tolerance_ || inspire_min_closure_ >= 1000 ||
+        inspire_max_drift_ < 0 || inspire_max_drift_ >= 1000 ||
+        !std::isfinite(inspire_vision_timeout_) || inspire_vision_timeout_ <= 0 ||
+        !std::isfinite(inspire_match_xy_) || inspire_match_xy_ <= 0 ||
+        !std::isfinite(inspire_match_z_) || inspire_match_z_ <= 0 ||
+        !std::isfinite(fingertip_offset_) || fingertip_offset_ < 0 ||
+        !std::isfinite(minimum_grasp_overlap_) || minimum_grasp_overlap_ < 0 ||
+        (minimum_grasp_overlap_ > 0 && fingertip_offset_ == 0))
+      throw std::runtime_error("invalid grasp verification thresholds or missing measured fingertip_offset");
     if ((gripper_backend_ != "trajectory" && gripper_backend_ != "inspire") ||
         inspire_speed_ < 1 || inspire_speed_ > 1000 || inspire_force_ < 50 ||
         inspire_force_ > 1000 || !std::isfinite(inspire_motion_timeout_) || inspire_motion_timeout_ <= 0.0 ||
@@ -226,6 +244,9 @@ namespace aubo_sorting_core
     private_nh_.param("experiment_enabled", experiment_enabled_, false);
     private_nh_.param("revalidate_trajectories", revalidate_trajectories_, false);
     private_nh_.param("optimize_transfers", optimize_transfers_, false);
+    private_nh_.param("pregrasp_audit_retries", pregrasp_audit_retries_, 0);
+    if (pregrasp_audit_retries_<0 || pregrasp_audit_retries_>3)
+      throw std::runtime_error("pregrasp_audit_retries must be in [0,3]");
     private_nh_.param("trajectory_audit_step", trajectory_audit_step_, 0.02);
     private_nh_.param<std::string>("experiment_run_id", experiment_run_id_, "");
     private_nh_.param<std::string>("experiment_condition", experiment_condition_, "");
@@ -253,6 +274,19 @@ namespace aubo_sorting_core
       ROS_WARN("Parameter '~sort_colors' is deprecated; use '~sort_classes' instead");
 
     XmlRpc::XmlRpcValue mappings;
+    if (private_nh_.hasParam("inspire_force_by_class")) {
+      if (!private_nh_.getParam("inspire_force_by_class",mappings) ||
+          mappings.getType()!=XmlRpc::XmlRpcValue::TypeStruct)
+        throw std::runtime_error("inspire_force_by_class must map class names to integer commands");
+      for (auto it=mappings.begin(); it!=mappings.end(); ++it) {
+        if (it->first.empty() || it->second.getType()!=XmlRpc::XmlRpcValue::TypeInt)
+          throw std::runtime_error("expected integer Inspire force for class "+it->first);
+        const int force=static_cast<int>(it->second);
+        if (force<50 || force>1000)
+          throw std::runtime_error("Inspire force outside [50,1000] for class "+it->first);
+        inspire_force_by_class_.emplace(it->first,force);
+      }
+    }
     if (private_nh_.getParam("grasp_model_names", mappings) &&
         mappings.getType() == XmlRpc::XmlRpcValue::TypeStruct)
     {

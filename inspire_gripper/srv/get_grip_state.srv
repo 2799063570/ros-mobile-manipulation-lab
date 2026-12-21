@@ -1,0 +1,5 @@
+---
+# All values from a single 0x41 reply. Invalid readings return -1 for motion/opening.
+int32 error_code
+int32 motion_state
+int32 opening

@@ -10,6 +10,7 @@
   <!-- Empty follows task_config; explicit value can select a validated named pose. -->
   <arg name="observation_named_target" default=""/>
   <arg name="perception_config" default="$(find aubo_sorting)/config/eye_to_hand_can_perception_real.yaml"/>
+  <arg name="sorting_confidence" default="0.60" doc="实机分拣的 YOLO 检测与抓取筛选阈值"/>
   <arg name="yolo_engine" default="" doc="TensorRT engine path; empty selects PyTorch"/>
   <arg name="yolo11n_model_path" default=""/>
   <arg name="initial_detection_model" default="gc_yolo"/>
@@ -30,6 +31,7 @@
   <arg name="start_task" default="true"/>
   <arg name="rviz" default="true"/>
   <arg name="rqt" default="true"/>
+  <arg name="experiment_enabled" default="false"/>
   <arg name="gripper_port" default="/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"/>
   <arg name="object_height" default="0.065"/>
   <arg name="velocity_scaling" default="0.60"/>
@@ -59,6 +61,12 @@
   </include>
   <rosparam command="load" file="$(arg containers_config)" ns="/color_sorting_task"/>
   <!-- Applied after the base task YAML; all parameters load before nodes start. -->
+  <!-- 仅覆盖本场景启动的检测与几何节点，保留独立视觉实验的阈值。 -->
+  <group if="$(arg start_perception)">
+    <param if="$(eval arg('yolo_engine') == '')" name="/ultralytics_yolo/confidence" type="double" value="$(arg sorting_confidence)"/>
+    <param unless="$(eval arg('yolo_engine') == '')" name="/tensorrt_yolo/confidence" type="double" value="$(arg sorting_confidence)"/>
+    <param name="/grasp_geometry/minimum_probability" type="double" value="$(arg sorting_confidence)"/>
+  </group>
   <rosparam if="$(arg continuous_sorting)" command="load" file="$(arg queue_config)" ns="/color_sorting_task"/>
   <param name="/color_sorting_task/continuous_sorting" value="$(arg continuous_sorting)"/>
   <param if="$(eval arg('observation_named_target') != '')" name="/color_sorting_task/observation_named_target" value="$(arg observation_named_target)"/>
@@ -78,5 +86,7 @@
       - {name: table, size: [0.78, 0.97, 0.20], center: [-0.0442, -0.6707, -0.09715]}
     </rosparam>
   </node>
-  <include if="$(arg rqt)" file="$(find aubo_sorting_rqt)/launch/sorting_panel.launch"/>
+  <include if="$(arg rqt)" file="$(find aubo_sorting_rqt)/launch/sorting_panel.launch">
+    <arg name="required" value="$(arg experiment_enabled)"/>
+  </include>
 </launch>

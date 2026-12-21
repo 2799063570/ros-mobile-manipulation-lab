@@ -16,6 +16,7 @@ class SortingPlugin(Plugin):
         super(SortingPlugin, self).__init__(context)
         self.setObjectName('AuboSorting')
         self._closed = False
+        self._reviews = set()
         parser = argparse.ArgumentParser()
         add_plugin_arguments(parser)
         args, _ = parser.parse_known_args(context.argv())
@@ -76,9 +77,21 @@ class SortingPlugin(Plugin):
     def _review(self):
         # Run outside the control panel so disk access and plotting cannot block its UI.
         folder = self._bridge.snapshot().get('review_dir')
-        args = ['-m', 'aubo_sorting_rqt.review', folder or '--browse']
-        if not QProcess.startDetached(sys.executable, args):
+        args = ['-m', 'aubo_sorting_rqt.review', folder or '--browse', '--follow-panel']
+        process = QProcess(self._widget)
+        process.setProcessChannelMode(QProcess.ForwardedChannels)
+        process.finished.connect(self._review_finished)
+        self._reviews.add(process)
+        process.start(sys.executable, args)
+        if not process.waitForStarted(1000):
+            self._reviews.discard(process)
+            process.deleteLater()
             self._widget.notice.setText('核对窗口启动失败，请检查工作空间环境。')
+
+    def _review_finished(self):
+        process = self.sender()
+        self._reviews.discard(process)
+        process.deleteLater()
 
     def _export(self):
         config = self._bridge.snapshot().get('config', {})
@@ -98,4 +111,11 @@ class SortingPlugin(Plugin):
     def shutdown_plugin(self):
         self._closed = True
         self._timer.stop()
+        reviews = list(self._reviews)
+        for process in reviews:
+            process.closeWriteChannel()
+        for process in reviews:
+            if process.state() != QProcess.NotRunning and not process.waitForFinished(1000):
+                process.kill()
+                process.waitForFinished(1000)
         self._bridge.close()

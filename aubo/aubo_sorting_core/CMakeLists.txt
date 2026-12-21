@@ -27,6 +27,7 @@ find_package(catkin REQUIRED COMPONENTS
   urdf
 )
 
+find_package(aubo_moveit_config REQUIRED)
 generate_dynamic_reconfigure_options(cfg/SortingTask.cfg)
 add_message_files(FILES ExperimentAudit.msg)
 generate_messages(DEPENDENCIES moveit_msgs std_msgs)
@@ -80,6 +81,7 @@ add_library(color_sorting_task
 )
 add_dependencies(color_sorting_task ${PROJECT_NAME}_gencfg ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 target_link_libraries(color_sorting_task ${catkin_LIBRARIES})
+target_include_directories(color_sorting_task PRIVATE ${aubo_moveit_config_INCLUDE_DIRS})
 
 add_executable(sorting_task_cpp src/sorting_task_node.cpp)
 add_dependencies(sorting_task_cpp ${PROJECT_NAME}_gencfg ${catkin_EXPORTED_TARGETS})
@@ -112,6 +114,11 @@ install(FILES README.md
 )
 
 if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(cartesian_timing_test test/cartesian_timing_test.cpp)
+  if(TARGET cartesian_timing_test)
+    target_include_directories(cartesian_timing_test PRIVATE ${aubo_moveit_config_INCLUDE_DIRS})
+    target_link_libraries(cartesian_timing_test ${catkin_LIBRARIES})
+  endif()
   catkin_add_gtest(transfer_choice_test test/transfer_choice_test.cpp)
   if(TARGET transfer_choice_test)
     target_link_libraries(transfer_choice_test ${catkin_LIBRARIES})

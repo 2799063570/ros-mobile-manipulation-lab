@@ -281,13 +281,38 @@ C++ 实现内部使用 `enum class State`；`/sorting/state` 仍保留原字符�
 两端速度为零，默认运动时间 0.8 秒，可按仿真控制器响应调节。
 `gripper_backend=inspire` 仅支持 C++ 入口（推荐 `sorting_task_cpp`，兼容
 `color_sorting_task_cpp`），调用
-`/inspire_gripper/move_max`、`move_min`、`get_state`、`get_openlimit`、`get_copen`、`set_es`。
+`/inspire_gripper/move_max`、`move_min`、`get_grip_state`、`get_openlimit`、`get_copen`、`set_es`。
 参数 `inspire_speed=500`、`inspire_force=100`、`inspire_motion_timeout=5.0` 可调整。
 预抓取、放置释放和手动全开均发送 `move_max`，达到状态 1 后还需回读开度：
 实际开度与驱动最大限位的误差不超过 `inspire_open_tolerance`（默认 5，协议单位为 0–1000）才继续。
-闭合等待状态 2 或 6；超时/异常调用停止服务。`gripper_open: 0.0` 是任务层的张开端点，
-Inspire 后端将它映射到最大开度，并非发送协议开度 0。启动、停止或失败时不自动张开。
-`inspire_gripper/get_state.srv` 新增 `motion_state`，需要一起重新编译驱动和任务节点。
+新增的 `get_grip_state` 从同一帧读取状态和开度，旧 `get_state` 仍保留。更新后应一起编译并重启夹爪驱动和分拣节点。
+`gripper_open: 0.0` 映射为最大开度。默认使用 `move_min`，仅当固件支持持续力控并返回应答时才配置
+`inspire_hold: true` 使用 `move_minhold`。未收到有效应答时任务报错，不会切换命令重试。
+
+**实机抓取复核**（`aubo_sorting/config/eye_to_hand_can_real.yaml`）
+
+- `inspire_force` 为默认闭合力度 200，`inspire_force_by_class` 为按识别类别覆盖的整数指令值（50–1000）。
+  当前仅 `can` 使用 250，`bottle` 和 `box` 使用 200。实验事件 `gripper_command` 中的
+  `requested_power` 是下发设定值，不能代替实测夹持力。闭合速度仍为 300。
+- 首次闭合必须达到力控状态 6。完全闭合、越界、离最小限位不超过 5 或从全开收拢不足
+  `inspire_min_closure`（初值 50）会阻止抬升。开度使用驱动协议单位，量程 0–1000。
+- 稳定 0.5 s 后、抬升后、视觉通过后和到达容器上方时再次检查状态和开度。
+  与初次闭合相比，开度变化超过 `inspire_max_drift`（初值 30）判为疑似滑脱。
+  这两个初值需结合各类物体实际夹持成功时的开度核对，较宽物体可能被误拒。
+- 固定相机实机配置开启 `inspire_verify_vision`。抬升后只读取新图像，队列关联保持暂停。
+  原位置半径 `inspire_match_xy`（25 mm）内，同类目标表面高度差不超过
+  `inspire_match_z`（10 mm），连续两帧匹配即停止。连续三帧有效观测无匹配才继续。
+  `inspire_vision_timeout`（实机 3 s）内结果不明确也停止。日志的 `best_clear` 表示连续无匹配的最长帧数，
+  `invalid_frames` 和 `uncertain_frames` 分别统计无效观测和同类目标几何不确定的帧数。
+  遮挡、漏检或相似叠放物仍可能导致误判。
+- 出现 `GRASP_UNCONFIRMED` 时停止本次分拣，不自动松爪、重抓或计数。
+  当前任务进程会拒绝后续运动，确认负载和落点允许释放后，在面板手动全开。
+  实验事件 `grasp_check` 记录各阶段开度和视觉结果，物理抓取成功仍需独立复核。
+- `grasp_geometry` 记录目标表面、原计划和受限后的 TCP 高度。标定时使用同一坐标系、
+  同一抓取姿态下实测的 TCP 高度减去指尖高度，在目标开度范围内取最小值填入
+  `fingertip_offset`。按实测需要设置 `minimum_grasp_overlap`（两者单位均为 m）。
+  预估覆盖量为 `min(物体厚度, 表面高度 - 受限后的 TCP 高度 + fingertip_offset)`，
+  低于要求时在运动前返回 `GRASP_HEIGHT_FAILED`。覆盖要求默认为 0，仅记录高度，不自动降低 TCP。
 
 `minimum_gripper_height` 是抓取及放置下降终点的最低 TCP 离桌高度，默认 `0.06 m`。
 抓取 Z 取 `max(物体中心Z + grasp_height_offset, table_z + minimum_gripper_height)`；

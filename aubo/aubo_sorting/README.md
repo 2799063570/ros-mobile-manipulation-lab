@@ -469,6 +469,9 @@ rosservice call /sorting/start '{}'
 `eye_to_hand_can_sorting_real.launch` 使用原实机桌面、固定相机、Inspire 夹爪，
 默认从缓冲队列连续领取允许类别中的就绪实例，确认抓取区域已空后回到 `real_observe`。
 文件名保留先前单罐测试入口，允许类别列表由任务 YAML 设置。
+实机入口默认 `sorting_confidence:=0.60`，同时用于 YOLO 前端和深度抓取筛选。
+复用已有感知节点时，阈值由原感知进程决定。闭合力度在 `eye_to_hand_can_real.yaml`
+中按类别设置，`can` 使用 250，其他类别使用 200。详见[夹爪复核说明](../aubo_sorting_core/README.md)。
 工作观察/准备姿态使用更近的 `real_sort_ready`，TCP 为 `[-0.25,-0.45,0.25285] m`，
 结束姿态仍为 2026-10-30 实测的 `real_observe`。新的工作姿态来自离线逆解和参考场景检查，
 尚未实机执行验证；比较和检查范围见[实机工作观察位](docs/实机工作观察位.md)。

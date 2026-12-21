@@ -16,7 +16,8 @@ from dynamic_reconfigure.msg import Config
 from diagnostic_msgs.msg import DiagnosticArray
 from rosgraph_msgs.msg import Log
 from std_msgs.msg import String
-from control_msgs.msg import FollowJointTrajectoryActionFeedback, FollowJointTrajectoryActionResult
+from control_msgs.msg import (FollowJointTrajectoryActionFeedback, FollowJointTrajectoryActionGoal,
+                              FollowJointTrajectoryActionResult)
 from moveit_msgs.msg import DisplayTrajectory
 from aubo_sorting_core.msg import ExperimentAudit
 from aubo_perception.msg import DetectedObjectArray
@@ -79,7 +80,14 @@ class Recorder:
             manifest['planned_trial'] = trial
             manifest['sha256'][design] = sha256_file(design)
         # Exclusive creation prevents accidental mixing with an earlier batch.
-        output.mkdir(parents=True, exist_ok=False)
+        try:
+            output.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            rospy.logfatal(
+                '实验记录路径已存在，已停止记录以保护原数据 (run_id=%s, 路径=%s)。'
+                '请指定新的 output_dir，或在实机分拣时省略 run_id 和 output_dir 自动生成新目录。',
+                metadata.get('run_id', ''), output)
+            raise
         if not configured_output:
             # RQt follows this parameter to open the current run.
             rospy.set_param('~output_dir', str(output))
@@ -108,6 +116,8 @@ class Recorder:
         self.monitor_motion = rospy.get_param('~monitor_motion', False)
         self.full_feedback = mode == 'full'
         self.tracking = {}
+        self.recent_goals = {}
+        self.pending_rejections = deque(maxlen=3)
         self.hardware_fault_saved = False
         self.age_warning = False
         feedback_topic = rospy.get_param('~feedback_topic','/aubo_i5/aubo_i5_controller/follow_joint_trajectory/feedback')
@@ -120,6 +130,8 @@ class Recorder:
         if flow_topic:
             self.subscribers.append(rospy.Subscriber(flow_topic, DiagnosticArray, self.flow_diagnostics, queue_size=5))
         if self.monitor_motion:
+            self.subscribers.append(rospy.Subscriber(feedback_topic.rsplit('/',1)[0]+'/goal',
+                FollowJointTrajectoryActionGoal, self.controller_goal, queue_size=3))
             # The driver can shut down before an action result is published.
             self.subscribers.append(rospy.Subscriber('/rosout', Log, self.hardware_log, queue_size=100))
         if self.full_feedback or self.monitor_motion:
@@ -283,12 +295,38 @@ class Recorder:
                 elif 0 <= age < 0.5 * limit:
                     self.age_warning = False
 
+    def controller_goal(self, msg):
+        # A rejection can arrive before the goal on the other TCP connection.
+        key = msg.goal_id.id
+        if not key:
+            return
+        with self.lock:
+            if key not in self.pending_rejections:
+                self.recent_goals[key] = msg.goal.trajectory
+                if len(self.recent_goals) > 3:
+                    self.recent_goals.pop(next(iter(self.recent_goals)))
+                return
+            self.pending_rejections.remove(key)
+        self.write_rejected_path(key, msg.goal.trajectory)
+
+    def write_rejected_path(self, key, path):
+        try:
+            self.write({'kind': 'controller_rejected_trajectory', 'goal_id': key,
+                        'trajectory': to_dict(path)})
+        except ValueError as exc:
+            self.write({'kind': 'controller_rejected_trajectory', 'goal_id': key,
+                        'serialization_error': str(exc)})
+
     def controller_result(self, msg):
         result = {'kind':'controller_result','source_stamp':msg.header.stamp.to_sec(),
                   'goal_id':msg.status.goal_id.id,'action_status':msg.status.status,
                   'error_code':msg.result.error_code,'error_string':msg.result.error_string}
         with self.lock:
             tracking = self.tracking.pop(result['goal_id'], None)
+            path = self.recent_goals.pop(result['goal_id'], None)
+            rejected = msg.status.status == msg.status.REJECTED
+            if rejected and path is None and self.monitor_motion and result['goal_id']:
+                self.pending_rejections.append(result['goal_id'])
         if tracking:
             result['sampled_tracking'] = tracking
         if msg.result.error_code != 0 or msg.status.status in (msg.status.ABORTED, msg.status.REJECTED):
@@ -297,6 +335,8 @@ class Recorder:
             if samples:
                 result['recent_flow_diagnostics'] = samples
         self.write(result)
+        if rejected and path is not None:
+            self.write_rejected_path(result['goal_id'], path)
 
     def camera_info(self, msg):
         with self.lock:

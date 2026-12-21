@@ -15,6 +15,27 @@ spec.loader.exec_module(console)
 
 
 class ConsoleTest(unittest.TestCase):
+    def test_filter_only_exact_ompl_info_banner(self):
+        out = io.BytesIO()
+        summary = console.PollSummary(out, None)
+        banner = b'[INFO] [1797754919.485358203]: ==========hello world! my OMPL planner modify first test==========\n'
+        warning = banner.replace(b'INFO', b'WARN')
+        summary.write(1, banner, 1)
+        summary.write(1, b'\x1b[0m'+banner.rstrip()+b'\x1b[0m\n', 2)
+        summary.write(1, warning, 3)
+        summary.write(1, b'[INFO] [1.1]: ParallelPlan::solve()\n', 4)
+        self.assertEqual(out.getvalue(), warning+b'[INFO] [1.1]: ParallelPlan::solve()\n')
+
+    def test_relay_drains_after_parent_exit_even_if_writer_remains_open(self):
+        with TemporaryDirectory() as tmp:
+            reader, writer = socket.socketpair()
+            with reader, writer:
+                out = io.BytesIO()
+                reader.settimeout(2)
+                writer.sendall(b'final diagnostic\n')
+                console.relay(reader, console.PollSummary(out, Path(tmp)/'log'), source_pid=-1)
+                self.assertEqual(out.getvalue(), b'final diagnostic\n')
+
     def test_launch_prefix_keeps_node_exit_code_and_other_errors(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp)

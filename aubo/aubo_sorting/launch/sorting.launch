@@ -63,6 +63,7 @@
   </include>
 
   <node if="$(arg start_task)" pkg="aubo_sorting_core"
+        required="$(arg experiment_enabled)"
         type="$(arg task_executable)" launch-prefix="$(arg console_prefix)" name="color_sorting_task" output="screen">
     <rosparam file="$(arg task_config)" command="load"/>
     <param name="height_mode" value="$(arg height_mode)"/>
@@ -78,9 +79,9 @@
     <param name="detection_model" value="$(eval arg('initial_detection_model') if arg('start_perception') and arg('detector') == 'yolo' and not arg('yolo_engine') and arg('yolo11n_model_path') else '')"/>
     <param name="planning_service" value="$(arg planning_service)"/>
     <param name="experiment_enabled" value="$(arg experiment_enabled)"/>
-    <param name="experiment_run_id" value="$(arg experiment_run_id)"/>
+    <param name="experiment_run_id" type="str" value="$(arg experiment_run_id)"/>
     <param name="experiment_condition" value="$(arg experiment_condition)"/>
-    <param name="experiment_scene_id" value="$(arg experiment_scene_id)"/>
+    <param name="experiment_scene_id" type="str" value="$(arg experiment_scene_id)"/>
     <param name="revalidate_trajectories" value="$(arg revalidate_trajectories)"/>
     <param name="trajectory_audit_step" value="$(arg trajectory_audit_step)"/>
   </node>

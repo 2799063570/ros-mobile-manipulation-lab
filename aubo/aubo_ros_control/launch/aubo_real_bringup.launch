@@ -2,6 +2,7 @@
 <launch>
   <arg name="console_prefix" default=""/>
   <!-- AUBO 真机完整启动入口：硬件接口、TF、MoveIt，以及可选 RViz。 -->
+  <arg name="arm_backend" default="ros_control" doc="ros_control 使用现有 JTC，official 使用 AUBO 轨迹控制器移植版"/>
   <arg name="robot_ip" default="192.168.1.2"/>
   <arg name="use_rviz" default="true"/>
   <arg name="rviz_config" default="$(find aubo_moveit_config)/launch/moveit.rviz"/>
@@ -41,6 +42,7 @@
   <include file="$(find aubo_ros_control)/launch/aubo_control.launch">
     <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="robot_ip" value="$(arg robot_ip)"/>
+    <arg name="arm_backend" value="$(arg arm_backend)"/>
     <arg name="load_robot_description" value="true"/>
     <arg name="require_real_robot" value="true"/>
     <arg name="robot_xacro" value="$(arg robot_xacro)"/>

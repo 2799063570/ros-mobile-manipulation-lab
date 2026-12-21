@@ -29,7 +29,8 @@ bool SortingTask::externalPlan(const moveit_msgs::MotionPlanRequest& request,
 }
 bool SortingTask::revalidatePlan(moveit::planning_interface::MoveGroupInterface::Plan& plan,
     const moveit_msgs::MotionPlanRequest& request,
-    moveit::planning_interface::MoveGroupInterface::Plan* alternative) {
+    moveit::planning_interface::MoveGroupInterface::Plan* alternative, std::string* rejected_path) {
+  if (rejected_path) rejected_path->clear();
   return runExperimentStage("collision_audit", "frozen full PlanningScene", [&]() {
     moveit_msgs::GetPlanningScene srv;
     srv.request.components.components = 1023;
@@ -40,7 +41,7 @@ bool SortingTask::revalidatePlan(moveit::planning_interface::MoveGroupInterface:
       return false;
     }
     planning_scene::PlanningScene scene(arm_->getRobotModel());
-    if (!scene.setPlanningSceneMsg(srv.response.scene)) {
+    if (srv.response.scene.is_diff || !scene.setPlanningSceneMsg(srv.response.scene)) {
       setFailure("SCENE_AUDIT_FAILED", "invalid scene snapshot"); return false;
     }
     // Validate the segment from the actual current configuration to the first
@@ -65,7 +66,11 @@ bool SortingTask::revalidatePlan(moveit::planning_interface::MoveGroupInterface:
       }
     }
     recordAudit(srv.response.scene, start, plan.trajectory_, request, report.valid, report.reason, report.samples);
-    if (!report.valid) setFailure("SCENE_AUDIT_FAILED", report.reason);
+    if (!report.valid) {
+      // A discarded candidate is not a failed operation until retries are exhausted.
+      if (rejected_path && report.retryable_path) *rejected_path=report.reason;
+      else setFailure("SCENE_AUDIT_FAILED", report.reason);
+    }
     return report.valid;
   });
 }

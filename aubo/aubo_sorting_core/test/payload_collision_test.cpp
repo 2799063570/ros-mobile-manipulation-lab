@@ -121,6 +121,17 @@ TEST(Payload, MoveItChecksCarriedVolumeAndRemovesOnlyOurBox) {
   const auto audit=auditTrajectory(frozen,start,trajectory,"arm",0.01);
   EXPECT_FALSE(audit.valid);
   EXPECT_EQ(0,audit.segment);
+  EXPECT_FALSE(audit.retryable_path); // gap from actual state to first waypoint
+  EXPECT_NE(std::string::npos,audit.reason.find("bin_wall"));
+  EXPECT_NE(std::string::npos,audit.reason.find(payload::ID));
+  auto path=trajectory;
+  path.joint_trajectory.points.insert(path.joint_trajectory.points.begin(),trajectory.joint_trajectory.points.front());
+  path.joint_trajectory.points.front().positions={0.0};
+  const auto interior=auditTrajectory(frozen,start,path,"arm",0.01);
+  EXPECT_FALSE(interior.valid);
+  EXPECT_TRUE(interior.retryable_path);
+  EXPECT_EQ(1,interior.segment);
+  EXPECT_NE(std::string::npos,interior.reason.find("sample="));
   state.setVariablePosition("slide",0.25);
   state.update();
   ASSERT_TRUE(scene.isStateColliding());
@@ -131,6 +142,33 @@ TEST(Payload, MoveItChecksCarriedVolumeAndRemovesOnlyOurBox) {
   EXPECT_TRUE(scene.getWorld()->hasObject("bin_wall"));
   EXPECT_FALSE(scene.isStateColliding());
   EXPECT_TRUE(auditTrajectory(scene,start,trajectory,"arm",0.01).valid);
+  moveit_msgs::Constraints constraint;
+  constraint.joint_constraints.resize(1);
+  auto& limit=constraint.joint_constraints.front();
+  limit.joint_name="slide";
+  limit.position=0.;
+  limit.tolerance_above=.25;
+  limit.tolerance_below=.01;
+  limit.weight=1.;
+  const auto constrained=auditTrajectory(scene,start,path,"arm",.01,constraint);
+  EXPECT_FALSE(constrained.valid);
+  EXPECT_TRUE(constrained.retryable_path);
+  EXPECT_NE(std::string::npos,constrained.reason.find("path constraint slide="));
+  path.joint_trajectory.points.back().positions={.255};
+  const auto endpoint=auditTrajectory(scene,start,path,"arm",.01,constraint);
+  EXPECT_FALSE(endpoint.valid);
+  EXPECT_FALSE(endpoint.retryable_path);
+  EXPECT_NE(std::string::npos,endpoint.reason.find("invalid endpoint"));
+  path.joint_trajectory.points.back().positions={.60};
+  const auto bounds=auditTrajectory(scene,start,path,"arm",.01);
+  EXPECT_FALSE(bounds.valid);
+  EXPECT_FALSE(bounds.retryable_path);
+  EXPECT_NE(std::string::npos,bounds.reason.find("joint bounds slide="));
+  start.joint_state.position.front()=.35;
+  const auto bad_start=auditTrajectory(scene,start,path,"arm",.01,constraint);
+  EXPECT_FALSE(bad_start.valid);
+  EXPECT_FALSE(bad_start.retryable_path);
+  EXPECT_NE(std::string::npos,bad_start.reason.find("invalid start"));
 }
 
 int main(int argc,char** argv) {

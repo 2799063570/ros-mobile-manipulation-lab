@@ -4,7 +4,7 @@ from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
-from python_qt_binding.QtCore import QTimer, Qt
+from python_qt_binding.QtCore import QSocketNotifier, QTimer, Qt
 from python_qt_binding.QtGui import QPixmap
 from python_qt_binding.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog,
     QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
@@ -380,6 +380,10 @@ class ReviewWindow(QWidget):
 
 if __name__ == '__main__':
     app = QApplication(sys.argv[:1])
+    if '--follow-panel' in sys.argv[2:]:
+        # The panel owns the only writer. EOF also covers a panel crash.
+        panel = QSocketNotifier(sys.stdin.fileno(), QSocketNotifier.Read)
+        panel.activated.connect(app.quit)
     path = sys.argv[1] if len(sys.argv)>1 else max(ROOT.glob('*/jsonl/events.jsonl'),
                                                    key=lambda p: p.stat().st_mtime_ns, default=None)
     window = ReviewWindow(None if path == '--browse' else path)

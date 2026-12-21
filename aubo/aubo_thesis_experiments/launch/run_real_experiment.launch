@@ -13,6 +13,7 @@
   <arg name="model_path" default="$(eval arg('baseline_path') if arg('condition') in ['S1','S3'] else '/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt')"/>
   <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
   <!-- 复用已有驱动、相机或夹爪时关闭相应启动开关，避免重复控制同一设备。 -->
+  <arg name="arm_backend" default="ros_control" doc="ros_control 使用现有 JTC，official 使用 AUBO 轨迹控制器移植版"/>
   <arg name="robot_ip" default="192.168.1.2"/>
   <arg name="start_robot" default="true"/>
   <arg name="start_camera" default="true"/>
@@ -45,6 +46,8 @@
   <arg name="initial_detection_model" default="gc_yolo"/>
   <arg name="start_trajectory_auditor" default="$(eval arg('interactive') or arg('condition') in ['S2','S4'])"/>
   <arg name="revalidate_trajectories" value="$(eval arg('start_trajectory_auditor') or arg('planning_service') != '')"/>
+  <arg name="pregrasp_audit_retries" default="$(eval 2 if arg('interactive') else 0)"
+       doc="空爪预抓取的 OMPL 路径中途碰撞或违反约束时重新规划次数，0 关闭，最大 3"/>
 
   <!-- 只启动分拣工位及队列服务，观察位和分拣动作由面板发起。 -->
   <include file="$(find aubo_sorting)/launch/scenarios/eye_to_hand_yolo_sorting_real.launch" pass_all_args="true">
@@ -60,6 +63,12 @@
          type="yaml" command="/bin/date +sorting-%Y%m%d%H%M%S"/>
   <param if="$(eval arg('planning_time') != '')" name="/color_sorting_task/planning_time" type="double" value="$(arg planning_time)"/>
   <param name="/color_sorting_task/optimize_transfers" type="bool" value="$(arg optimize_transfers)"/>
+  <param name="/color_sorting_task/pregrasp_audit_retries" type="int" value="$(arg pregrasp_audit_retries)"/>
+  <!-- 0 恢复 OMPL 按 longest_valid_segment_fraction 采样，清除旧会话的额外路点间距限制。
+       过密路点可能放大五次样条的峰值并导致整段降速。执行前的独立轨迹复核仍用原步长。 -->
+  <param if="$(eval arg('interactive') and arg('start_robot') and arg('revalidate_trajectories'))"
+         name="/move_group/planning_pipelines/ompl/ompl/maximum_waypoint_distance"
+         type="double" value="0.0"/>
   <!-- S2 和 S4 使用相同的预放置目标，便于对照。 -->
   <rosparam if="$(eval arg('condition') in ['S2','S4'])" param="/color_sorting_task/symmetric_place_classes">[]</rosparam>
   <param if="$(eval (arg('condition') == 'S2' or (arg('interactive') and not arg('use_nsg'))) and not arg('planning_service'))" name="/color_sorting_task/planning_pipeline" value="ompl"/>
@@ -77,6 +86,7 @@
     <param name="record_online_parameters" value="true"/>
     <param name="flow_diagnostics_topic" value="/aubo_i5/aubo_hw_node/flow_diagnostics"/>
     <param name="monitor_motion" value="true"/>
+    <param name="metadata/arm_backend" type="str" value="$(eval arg('arm_backend') if arg('start_robot') else 'external')"/>
     <param name="metadata/adaptive_jtc_queue_requested" type="bool" value="$(arg adaptive_jtc_queue)"/>
     <param name="camera_info_topic" value="/camera/color/camera_info"/>
     <param name="chapter5_design" value="$(arg chapter5_design)"/>

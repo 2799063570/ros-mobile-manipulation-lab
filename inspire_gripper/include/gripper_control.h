@@ -27,6 +27,7 @@
 #include <inspire_gripper/get_openlimit.h>
 #include <inspire_gripper/get_copen.h>
 #include <inspire_gripper/get_state.h>
+#include <inspire_gripper/get_grip_state.h>
 #include <inspire_gripper/set_es.h>
 #include <inspire_gripper/set_param.h>
 #include <inspire_gripper/set_frsvd.h>
@@ -60,6 +61,7 @@ public:
                               inspire_gripper::get_openlimit::Response &res);
     bool getCopenCallback(inspire_gripper::get_copen::Request &req,
                           inspire_gripper::get_copen::Response &res);
+    bool getGripStateCallback(get_grip_state::Request &, get_grip_state::Response &res);
     bool getStateCallback(inspire_gripper::get_state::Request &req,
                           inspire_gripper::get_state::Response &res);
     bool setEstopCallback(inspire_gripper::set_es::Request &req,
@@ -92,9 +94,9 @@ private:
     //运动持续抓取
     bool moveMinHold(serial::Serial *port, int speed, int power);
     //读取开口限位
-    void getOpenlimit(serial::Serial *port);
+    bool getOpenlimit(serial::Serial *port);
     //读取当前开口
-    void getCopen(serial::Serial *port);
+    bool getCopen(serial::Serial *port);
     //读取当前状态
     uint8_t getState(serial::Serial *port);
     int start(serial::Serial *port);
@@ -130,6 +132,7 @@ private:
 
 
     int motion_state_{-1};
+    int state_opening_{-1};
     uint8_t gripper_state_;
     //sensor_msgs::JointState gripper_joint_state_;
 

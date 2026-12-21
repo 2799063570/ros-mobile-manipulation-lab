@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@ struct TrajectoryAudit {
   std::string reason;
   unsigned int samples{0};
   int segment{-1};
+  bool retryable_path{false};
 };
 
 // Check the whole robot against the frozen scene and its ACM, including self
@@ -59,12 +61,56 @@ inline TrajectoryAudit auditTrajectory(const planning_scene::PlanningScene& scen
     result.reason = "cannot convert recorded start state"; return result;
   }
   state.update();
-  auto check = [&]() {
+  auto check = [&](std::size_t k, std::size_t n) {
     ++result.samples;
-    // Empty group checks all collision pairs, not just moving arm links.
-    return state.satisfiesBounds() && scene.isStateValid(state, constraints, "", false);
+    const bool bounded=state.satisfiesBounds();
+    // Keep the full-robot predicate. Only request contacts for a rejected state.
+    if (bounded && scene.isStateValid(state, constraints, "", false)) return true;
+    const bool start_sample=result.segment<0;
+    const bool endpoint=!start_sample && static_cast<std::size_t>(result.segment)+1==jt.points.size() && k==n;
+    const bool interior=result.segment>0 && !endpoint;
+    std::ostringstream why;
+    why << (start_sample ? "invalid start" : endpoint ? "invalid endpoint" : "invalid path")
+        << " sample=" << result.samples << " segment=" << result.segment << " step=" << k << "/" << n;
+    if (!bounded) {
+      why << " joint bounds";
+      for (const auto* joint : scene.getRobotModel()->getActiveJointModels()) {
+        if (state.satisfiesBounds(joint)) continue;
+        for (const auto& name : joint->getVariableNames()) {
+          const auto& bounds=scene.getRobotModel()->getVariableBounds(name);
+          why << " " << name << "=" << state.getVariablePosition(name)
+              << " limits=[" << bounds.min_position_ << "," << bounds.max_position_ << "]";
+        }
+      }
+    } else {
+      collision_detection::CollisionRequest request;
+      request.contacts=true;
+      request.max_contacts=4;
+      collision_detection::CollisionResult collisions;
+      scene.checkCollision(request,collisions,state);
+      if (collisions.collision) {
+        why << " collision";
+        for (const auto& contact : collisions.contacts)
+          why << " [" << contact.first.first << " / " << contact.first.second << "]";
+        result.retryable_path=interior;
+      } else if (!scene.isStateFeasible(state)) {
+        why << " infeasible state";
+      } else if (!scene.isStateConstrained(state,constraints)) {
+        why << " path constraint";
+        for (const auto& c : constraints.joint_constraints)
+          if (scene.getRobotModel()->hasJointModel(c.joint_name) &&
+              scene.getRobotModel()->getJointModel(c.joint_name)->getVariableCount()==1)
+            why << " " << c.joint_name << "=" << state.getJointPositions(c.joint_name)[0]
+                << " requested=[" << c.position-c.tolerance_below << "," << c.position+c.tolerance_above << "]";
+        result.retryable_path=interior;
+      } else {
+        why << " state validity check failed";
+      }
+    }
+    result.reason=why.str();
+    return false;
   };
-  if (!check()) { result.reason = "invalid start: bounds/collision/path constraint"; return result; }
+  if (!check(0,0)) return result;
   std::vector<double> previous;
   for (const auto& name : jt.joint_names) previous.push_back(state.getVariablePosition(name));
   for (std::size_t i = 0; i < jt.points.size(); ++i) {
@@ -85,7 +131,7 @@ inline TrajectoryAudit auditTrajectory(const planning_scene::PlanningScene& scen
       for (std::size_t j = 0; j < q.size(); ++j)
         state.setVariablePosition(jt.joint_names[j], previous[j] + (q[j]-previous[j])*k/n);
       state.update();
-      if (!check()) { result.reason = "bounds/collision/path constraint at interpolated sample"; return result; }
+      if (!check(k,n)) return result;
     }
     previous = q;
   }

@@ -38,8 +38,35 @@ class RecorderTest(unittest.TestCase):
         events = (self.path/'events.jsonl').read_text().splitlines()
         self.assertEqual([json.loads(line)['kind'] for line in events], ['attempt_begin', 'controller_result'])
         self.assertEqual(json.loads((self.path/'manifest.json').read_text())['record_mode'], 'compact')
-        with self.assertRaises(FileExistsError):
+        self.params['~metadata'] = {'run_id': '2'}
+        with patch.object(rec.rospy, 'logfatal') as fatal, self.assertRaises(FileExistsError):
             rec.Recorder()
+        message, *args = fatal.call_args.args
+        self.assertIn('run_id=2', message % tuple(args))
+        self.assertIn(str(self.path), message % tuple(args))
+        self.assertEqual((self.path/'events.jsonl').read_text().splitlines(), events)
+
+    def test_compact_rejected_path_matches_goal_in_either_callback_order(self):
+        self.params.update({'~record_mode':'compact', '~monitor_motion':True})
+        logger = rec.Recorder()
+        self.assertTrue(any(t.endswith('/goal') for t in logger.subscribers))
+        for name, reject, late in [('ok', False, False), ('a', True, False), ('b', True, True)]:
+            goal = rec.FollowJointTrajectoryActionGoal()
+            goal.goal_id.id = name
+            goal.goal.trajectory.joint_names = [name]
+            result = rec.FollowJointTrajectoryActionResult()
+            result.status.goal_id.id = name
+            result.status.status = result.status.REJECTED if reject else result.status.SUCCEEDED
+            if not late:
+                logger.controller_goal(goal)
+            logger.controller_result(result)
+            if late:
+                logger.controller_goal(goal)
+        logger.close()
+        rows = map(json.loads, (self.path/'events.jsonl').read_text().splitlines())
+        paths = [(r['goal_id'], r['trajectory']['joint_names']) for r in rows
+                 if r['kind'] == 'controller_rejected_trajectory']
+        self.assertEqual(paths, [('a', ['a']), ('b', ['b'])])
 
     def test_only_failed_result_keeps_bounded_hardware_history(self):
         self.params.update({'~record_mode':'compact', '~flow_diagnostics_topic':'/test_flow'})

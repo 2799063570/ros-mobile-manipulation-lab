@@ -47,8 +47,20 @@ pregrasp_wrist1_limit: 1.2
 gripper_backend: inspire
 gripper_open: 0.0
 gripper_closed: 0.22
+# 实测下垂量为 TCP 高度减指尖高度，取工作开度范围内的保守值。两项均为米。
+fingertip_offset: 0.0
+minimum_grasp_overlap: 0.0  # 未标定时仅记录高度诊断，不修改 TCP 下限
+inspire_hold: false  # 仅在确认固件支持持续力控及应答后启用 move_minhold
+inspire_min_closure: 50  # 从最大限位至少收拢的开度（协议单位，非毫米）
+inspire_max_drift: 30    # 从首次达到力控到放置前，允许的最大开度变化
+inspire_verify_vision: true
+inspire_vision_timeout: 3.0  # 复核一旦满足条件即返回，弱观测时最多等 3 秒
+inspire_match_xy: 0.025  # 同类目标原位匹配半径（m）
+inspire_match_z: 0.010   # 可见表面高度容差（m）
 inspire_speed: 300
-inspire_force: 200  # 力控闭合力度：由 100 提高；协议范围 50–1000
+inspire_force: 200  # 未单独指定的类别沿用原闭合力度，协议范围 50–1000
+inspire_force_by_class:
+  can: 250  # 仅罐子增加闭合力度，按实物复核
 inspire_motion_timeout: 5.0
 inspire_open_tolerance: 5  # 协议开度单位；全开后需回读到最大限位附近
 use_grasp_attachment: false

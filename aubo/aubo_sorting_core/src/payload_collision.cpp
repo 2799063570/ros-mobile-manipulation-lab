@@ -17,6 +17,10 @@ bool SortingTask::readPayloadScene(moveit_msgs::PlanningScene& scene) {
 }
 
 bool SortingTask::checkPayloadClear() {
+  if (inspire_load_pending_) {
+    setFailure("PAYLOAD_RECOVERY_REQUIRED","夹持状态待确认，请检查负载和落点，确认可释放后手动全开夹爪");
+    return false;
+  }
   if (!use_payload_collision_) return true;
   moveit_msgs::PlanningScene scene;
   if (!readPayloadScene(scene)) return false;

@@ -27,6 +27,7 @@ main(int argc, char *argv[])
     ros::ServiceServer get_copen_service = nh.advertiseService("inspire_gripper/get_copen", &inspire_gripper::gripper_serial::getCopenCallback, &gripper);
 
     ros::ServiceServer get_state_service = nh.advertiseService("inspire_gripper/get_state", &inspire_gripper::gripper_serial::getStateCallback, &gripper);
+    ros::ServiceServer grip_state_service = nh.advertiseService("inspire_gripper/get_grip_state", &inspire_gripper::gripper_serial::getGripStateCallback, &gripper);
 
     ros::ServiceServer set_es_service = nh.advertiseService("inspire_gripper/set_es", &inspire_gripper::gripper_serial::setEstopCallback, &gripper);
 

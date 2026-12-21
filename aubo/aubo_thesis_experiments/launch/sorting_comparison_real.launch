@@ -4,6 +4,7 @@
   <arg name="yolo11n_model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/yolo11n-obb.pt"/>
   <arg name="initial_detection_model" default="gc_yolo"/>
   <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
+  <arg name="arm_backend" default="ros_control" doc="ros_control 使用现有 JTC，official 使用 AUBO 轨迹控制器移植版"/>
   <arg name="robot_ip" default="192.168.1.2"/>
   <arg name="start_robot" default="true"/>
   <arg name="start_nsg_backend" default="$(arg start_robot)"/>

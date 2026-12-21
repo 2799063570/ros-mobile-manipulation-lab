@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start one real sorting session, coalescing only repeated XML-RPC poll errors on stdout."""
+"""Start a sorting session and filter known console noise."""
 import argparse
 import datetime
 import json
@@ -13,6 +13,10 @@ import sys
 import time
 
 POLL_ERROR = b'Error in XmlRpcDispatch::work: error in poll (-1).'
+# A local RRTConnect build prints this test line once per planning thread.
+OMPL_TEST = re.compile(rb'(?:\x1b\[[0-9;]*m)*\[INFO\]\s+\[[0-9.]+\]: '
+                       rb'==========hello world! my OMPL planner modify first test=========='
+                       rb'(?:\x1b\[[0-9;]*m)*')
 CREDENTIALS = struct.Struct('3i')
 
 
@@ -38,6 +42,8 @@ class PollSummary:
         self.counts = {}
 
     def write(self, pid, line, now):
+        if b'my OMPL planner modify first test' in line and OMPL_TEST.fullmatch(line.rstrip(b'\r\n')):
+            return
         if line.rstrip(b'\r\n') not in (POLL_ERROR, POLL_ERROR+b'\\'):
             self.output.write(line)
             return
@@ -75,8 +81,23 @@ def relay(reader, summary, source_pid=0):
     # Linux supplies the actual writer PID even when all nodes inherit fd 1.
     pending = b''
     previous = None
+    if source_pid:
+        reader.settimeout(0.5)
+    drain_until = None
     while True:
-        data, control, _, _ = reader.recvmsg(65536, socket.CMSG_SPACE(CREDENTIALS.size))
+        # A grandchild may still hold stdout open after the monitored node exits.
+        # Drain buffered diagnostics, but don't wait forever for that writer.
+        if source_pid and os.getppid() != source_pid:
+            if drain_until is None:
+                drain_until = time.monotonic() + 0.5
+            elif time.monotonic() >= drain_until:
+                break
+        try:
+            data, control, _, _ = reader.recvmsg(65536, socket.CMSG_SPACE(CREDENTIALS.size))
+        except socket.timeout:
+            if source_pid and os.getppid() != source_pid:
+                break
+            continue
         if not data:
             break
         pid = next((CREDENTIALS.unpack(value)[0] for level, kind, value in control
@@ -135,6 +156,8 @@ def main():
     parser.add_argument('scene', nargs='?', default='fixed_cell', help='e.g. E4-PILOT or E4-01-near')
     parser.add_argument('--dump-params', action='store_true', help='only expand launch parameters offline')
     parser.add_argument('--full', action='store_true', help='include per-frame data and trajectories')
+    parser.add_argument('--arm-backend', choices=('ros_control', 'official'), default='ros_control',
+                        help='arm trajectory controller for this session')
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.scene):
         parser.error('Use letters, digits, hyphens or underscores for scene ID')
@@ -142,6 +165,7 @@ def main():
     folder = Path.home() / 'aubo_experiments' / 'sorting' / run
     command = ['roslaunch'] + (['--dump-params'] if args.dump_params else [])
     command += ['aubo_thesis_experiments', 'run_real_experiment.launch', 'run_id:='+run,
+                'arm_backend:='+args.arm_backend,
                 'scene_id:='+args.scene, 'record_mode:='+('full' if args.full else 'compact'),
                 'filter_xmlrpc:=false']  # This entry already filters the whole launch.
     if args.dump_params:

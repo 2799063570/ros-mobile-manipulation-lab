@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import tempfile
 import time
 from types import SimpleNamespace as NS
 import unittest
@@ -15,6 +16,7 @@ from python_qt_binding.QtWidgets import QApplication
 from aubo_sorting_rqt import model
 from aubo_sorting_rqt.widget import SortingWidget
 from aubo_sorting_rqt.bridge import RosBridge
+from aubo_sorting_rqt.plugin import SortingPlugin
 
 APP = QApplication.instance() or QApplication([])
 
@@ -32,6 +34,28 @@ class PanelTest(unittest.TestCase):
         return dict(state=state, connected=True, services={key for key, _ in model.ACTIONS},
                     rows=[], config={'velocity_scaling': .1, 'acceleration_scaling': .1},
                     image_at=0, hardware_at=0, cell={})
+
+    def test_panel_owns_and_reaps_review_windows(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch('aubo_sorting_rqt.plugin.RosBridge') as bridge:
+            (Path(folder)/'events.jsonl').touch()
+            bridge.return_value.snapshot.return_value = {'review_dir': folder}
+            context = self.widget
+            context.argv = lambda: []
+            context.serial_number = lambda: 1
+            context.add_widget = mock.Mock()
+            plugin = SortingPlugin(context)
+            try:
+                plugin._review()
+                plugin._review()
+                children = list(plugin._reviews)
+                self.assertEqual(len(children), 2)
+                self.assertTrue(all(child.processId() for child in children))
+            finally:
+                plugin.shutdown_plugin()
+            self.assertFalse(plugin._reviews)
+            self.assertTrue(all(child.exitCode() == 0 for child in children))
+            bridge.return_value.close.assert_called_once()
 
     def test_motion_requires_connection_and_ready_start_but_stop_stays_available(self):
         for state in ('INITIALIZING', 'PICKING', 'OBSERVING', 'DETECTING'):

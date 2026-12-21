@@ -20,6 +20,7 @@ class InspireGripperTest(unittest.TestCase):
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -42,7 +43,8 @@ struct get_openlimit {struct {double openmax{1000},openmin{0};} response;};
 struct get_copen {struct {double curopen{999};} response;};
 struct move_max {struct {int speed{0};} request;struct {bool movemax_accepted{true};} response;};
 struct move_min {struct {int speed{0},power{0};} request;struct {bool movemin_accepted{true};} response;};
-struct get_state {struct {int error_code{0},motion_state{1};} response;};
+struct get_grip_state {struct {int error_code{0},motion_state{1},opening{849};} response;};
+struct move_minhold {struct {int speed{0},power{0};} request;struct {bool moveminhold_accepted{true};} response;};
 struct set_es {};
 }
 template<class Service> struct Client {
@@ -50,6 +52,13 @@ template<class Service> struct Client {
   Service last;
   std::function<bool(Service&)> reply=[](Service&){return true;};
   bool call(Service& message) {++calls;bool result=reply(message);last=message;return result;}
+};
+struct CloseClient: Client<inspire_gripper::move_min> {
+  using Client<inspire_gripper::move_min>::call;
+  int holds=0,hold_power=0;
+  bool call(inspire_gripper::move_minhold& m) {
+    hold_power=m.request.power;assert(m.request.speed==300); ++holds; return true;
+  }
 };
 class SortingTask {
 public:
@@ -59,12 +68,23 @@ public:
   Client<inspire_gripper::get_openlimit> inspire_open_limit_client_;
   Client<inspire_gripper::get_copen> inspire_current_open_client_;
   Client<inspire_gripper::move_max> inspire_open_client_;
-  Client<inspire_gripper::move_min> inspire_close_client_;
-  Client<inspire_gripper::get_state> inspire_state_client_;
+  CloseClient inspire_close_client_;
+  Client<inspire_gripper::get_grip_state> inspire_state_client_;
   Client<inspire_gripper::set_es> inspire_stop_client_;
-  std::string failure;
+  std::string failure, event_fields;
   void setFailure(const std::string& code,const std::string& reason) {failure=code+" | "+reason;}
-  bool commandInspireGripper(double);
+  std::map<std::string,int> inspire_force_by_class_;
+  bool commandInspireGripper(double, const std::string& category = {});
+  std::string gripper_backend_="inspire";
+  bool inspire_hold_=false,inspire_load_pending_=false;
+  int inspire_min_closure_=50,inspire_max_drift_=30,inspire_initial_opening_=-1;
+  double inspire_minimum_=0,inspire_maximum_=0;
+  bool checkInspireGrip(const std::string&,int,int);
+  bool verifyInspireGrip(const std::string&);
+  void experimentEvent(std::string,std::string,std::string,std::string,int,int,int,
+                       std::function<void(std::ostream&)> fields) {
+    std::ostringstream out;fields(out);event_fields=out.str();
+  }
 };
 '''
         checks = r'''
@@ -110,16 +130,82 @@ int main() {
   assert(!unreadable.commandInspireGripper(0));
   assert(unreadable.inspire_stop_client_.calls==1 && unreadable.grasp_secured_.load());
   SortingTask fault;
-  fault.inspire_state_client_.reply=[](inspire_gripper::get_state& m) {m.response.error_code=1;return true;};
+  fault.inspire_state_client_.reply=[](inspire_gripper::get_grip_state& m) {m.response.error_code=1;return true;};
   assert(!fault.commandInspireGripper(0));
   assert(fault.inspire_stop_client_.calls==1 && fault.inspire_current_open_client_.calls==0);
 
   SortingTask close;
-  close.inspire_state_client_.reply=[](inspire_gripper::get_state& m) {m.response.motion_state=6;return true;};
+  close.inspire_state_client_.reply=[](inspire_gripper::get_grip_state& m) {m.response.motion_state=6;return true;};
   assert(close.commandInspireGripper(.22));
+  assert(close.inspire_current_open_client_.calls==0);
   assert(close.inspire_close_client_.calls==1 && close.inspire_open_client_.calls==0);
   assert(close.inspire_close_client_.last.request.speed==300 && close.inspire_close_client_.last.request.power==100);
-  assert(close.inspire_open_limit_client_.calls==0 && close.grasp_secured_.load());
+  assert(close.inspire_open_limit_client_.calls==1 && close.inspire_load_pending_);
+  assert(close.inspire_initial_opening_==849 && close.verifyInspireGrip("before_lift"));
+  assert(close.checkInspireGrip("after_lift",6,851));
+  assert(!close.checkInspireGrip("after_lift",6,800));
+  assert(!close.checkInspireGrip("after_lift",6,900));
+  assert(!close.checkInspireGrip("after_lift",2,849));
+  close.inspire_state_client_.reply=[](inspire_gripper::get_grip_state&){return false;};
+  assert(!close.verifyInspireGrip("after_lift") && close.inspire_open_client_.calls==0);
+  assert(close.inspire_load_pending_);
+  close.inspire_state_client_.reply=[](inspire_gripper::get_grip_state&){return true;};
+  assert(close.commandInspireGripper(0) && !close.inspire_load_pending_);
+  for (int value : {0,5,966,1002,-1,1000}) {
+    SortingTask empty;
+    empty.inspire_state_client_.reply=[value](inspire_gripper::get_grip_state& m){
+      m.response.motion_state=6; m.response.opening=value; return true;
+    };
+    assert(!empty.commandInspireGripper(.22) && empty.inspire_load_pending_);
+    assert(empty.failure.find("GRASP_UNCONFIRMED")!=std::string::npos);
+    assert(empty.inspire_current_open_client_.calls==1);
+    assert(empty.failure.find("readback=999 max_grip_opening=950")!=std::string::npos);
+    assert(empty.failure.find("initial=-1")==std::string::npos);
+    assert(empty.event_fields.find("\"opening_readback\":999")!=std::string::npos);
+    assert(empty.inspire_open_client_.calls==0 && empty.inspire_close_client_.calls==1);
+  }
+  for (bool available : {true,false}) {
+    SortingTask over;
+    over.inspire_state_client_.reply=[](inspire_gripper::get_grip_state& m) {
+      m.response.motion_state=6; m.response.opening=1002; return true;
+    };
+    over.inspire_current_open_client_.reply=[available](inspire_gripper::get_copen& m) {
+      m.response.curopen=849; return available;
+    };
+    assert(!over.commandInspireGripper(.22) && over.inspire_load_pending_);
+    assert(over.failure.find("开度越界")!=std::string::npos);
+    assert(over.failure.find(available ? "opening=1002 readback=849" :
+                                        "opening=1002 readback=unavailable")!=std::string::npos);
+    assert(over.event_fields.find(available ? "\"opening_readback\":849" :
+                                            "\"opening_readback\":null")!=std::string::npos);
+    assert(over.inspire_close_client_.calls==1 && over.inspire_open_client_.calls==0);
+  }
+  SortingTask classes;
+  classes.inspire_force_=200;
+  classes.inspire_force_by_class_["can"]=250;
+  classes.inspire_state_client_.reply=[](inspire_gripper::get_grip_state& m){
+    m.response.motion_state=6;return true;
+  };
+  for (const std::string category : {"can","bottle","can","box"}) {
+    assert(classes.commandInspireGripper(.22,category));
+    assert(classes.inspire_close_client_.last.request.power==(category=="can" ? 250 : 200));
+    assert(classes.inspire_force_==200);
+  }
+  classes.inspire_hold_=true;
+  assert(classes.commandInspireGripper(.22,"can") && classes.inspire_close_client_.hold_power==250);
+  assert(classes.commandInspireGripper(.22,"box") && classes.inspire_close_client_.hold_power==200);
+  SortingTask fully_closed;
+  fully_closed.inspire_state_client_.reply=[](inspire_gripper::get_grip_state& m){
+    m.response.motion_state=2;return true;
+  };
+  assert(!fully_closed.commandInspireGripper(.22));
+  SortingTask hold;
+  hold.inspire_hold_=true;
+  hold.inspire_state_client_.reply=[](inspire_gripper::get_grip_state& m){m.response.motion_state=6;return true;};
+  assert(hold.commandInspireGripper(.22));
+  assert(hold.inspire_close_client_.holds==1 && hold.inspire_close_client_.calls==0);
+  hold.stop_requested_=true;
+  assert(!hold.verifyInspireGrip("after_lift") && hold.inspire_state_client_.calls==1);
 
   SortingTask unsupported;
   assert(!unsupported.commandInspireGripper(.1));

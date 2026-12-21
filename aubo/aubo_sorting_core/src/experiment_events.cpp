@@ -77,8 +77,8 @@ bool SortingTask::planAndExecute(const std::string& description, double limit,
 bool SortingTask::cartesianTo(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete) {
   return runExperimentStage("cartesian_motion", description, [&] { return cartesianToImpl(pose, description, complete); });
 }
-bool SortingTask::commandGripper(double position) {
-  return runExperimentStage("gripper", std::to_string(position), [&] { return commandGripperImpl(position); });
+bool SortingTask::commandGripper(double position, const std::string& category) {
+  return runExperimentStage("gripper", std::to_string(position), [&] { return commandGripperImpl(position,category); });
 }
 bool SortingTask::refreshOctomap() {
   return runExperimentStage("scene_refresh", "OctoMap", [&] { return refreshOctomapImpl(); });
