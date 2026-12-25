@@ -1,8 +1,9 @@
 <launch>
+  <arg name="console_prefix" default=""/>
 
   <!-- GDB Debug Option -->
   <arg name="debug" default="false" />
-  <arg unless="$(arg debug)" name="launch_prefix" value="" />
+  <arg unless="$(arg debug)" name="launch_prefix" value="$(arg console_prefix)" />
   <arg     if="$(arg debug)" name="launch_prefix"
            value="gdb -x $(find aubo_moveit_config)/launch/gdb_settings.gdb --ex run --args" />
 
@@ -52,7 +53,16 @@
   </include>
 
   <!-- Per-joint jerk caps used by MoveIt's Ruckig smoothing adapter. -->
+  <arg name="trajectory_jerk_limit" default="" doc="Override the per-joint jerk limits in rad/s^3"/>
   <rosparam command="load" file="$(find aubo_moveit_config)/config/ruckig_limits.yaml"/>
+  <group if="$(eval arg('trajectory_jerk_limit') != '')" ns="ruckig">
+    <param name="shoulder_joint/jerk_limit" type="double" value="$(arg trajectory_jerk_limit)"/>
+    <param name="upperArm_joint/jerk_limit" type="double" value="$(arg trajectory_jerk_limit)"/>
+    <param name="foreArm_joint/jerk_limit" type="double" value="$(arg trajectory_jerk_limit)"/>
+    <param name="wrist1_joint/jerk_limit" type="double" value="$(arg trajectory_jerk_limit)"/>
+    <param name="wrist2_joint/jerk_limit" type="double" value="$(arg trajectory_jerk_limit)"/>
+    <param name="wrist3_joint/jerk_limit" type="double" value="$(arg trajectory_jerk_limit)"/>
+  </group>
 
   <!-- Planning Functionality -->
   <include ns="move_group" file="$(find aubo_moveit_config)/launch/planning_pipeline.launch.xml">

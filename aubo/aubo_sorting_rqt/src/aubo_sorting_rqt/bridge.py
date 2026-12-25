@@ -145,7 +145,8 @@ class RosBridge(QObject):
     def _discover(self):
         while not self._closed.is_set() and not rospy.is_shutdown():
             try:
-                self._put(services=set(rosservice.get_service_list()))
+                services = set(rosservice.get_service_list())
+                self._put(services=services, detector_switch_available='/ultralytics_yolo/select_model' in services)
                 uri = rosservice.get_service_uri(self.task_node + '/set_parameters')
                 if uri != self._client_uri:
                     client, self._client = self._client, None
@@ -163,9 +164,10 @@ class RosBridge(QObject):
                 self._put(cell={key: rospy.get_param(self.task_node + '/' + key, None)
                                 for key in ('sort_classes', 'table_center', 'table_size',
                                             'continuous_sorting', 'target_frame')})
+                self._put(review_dir=rospy.get_param('/thesis_experiment_recorder/output_dir', ''))
                 self._discover_planners()
             except Exception:
-                self._put(services=set())
+                self._put(services=set(), detector_switch_available=False)
             self._closed.wait(2.)
 
     def _discover_planners(self):

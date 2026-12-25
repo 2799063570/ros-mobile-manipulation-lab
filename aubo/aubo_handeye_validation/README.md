@@ -39,6 +39,12 @@ catkin_make --pkg aubo_handeye_validation
 source devel/setup.bash
 ```
 
+## 只开相机检查单罐坐标
+
+不与其他相机或分拣入口重复启动。运行 `roslaunch -p 11319 aubo_handeye_validation check_can_position.launch`。只加载固定相机、标定 TF、GC-YOLO、深度定位和只读统计。若已有相同的感知系统，可追加 `start_camera:=false start_perception:=false` 只订阅现有的 `/sorting/detections`。
+
+放一个静止的平躺罐子，首组 30 帧作为 A 点。分别从 A 沿已知基座 +X、+Y 方向平移 100 mm，在每个位置保持不动直到显示新统计。比较两次相对 A 的位移和实测位移，最后放回 A 检查重复性。比较表面离桌高度和实测罐径。结果按组追加到 `~/aubo_experiments/position_check/` 下的 CSV。最大平面波动 5 mm、表面高度极差 10 mm 是静止筛选条件，不能用作绝对精度验收。整体平移偏差还需用独立测得的基座参考点验证。
+
 ## ArUco 精度验证
 
 机器人真实反馈、TF、相机和 ArUco 检测器已运行后启动采集程序：

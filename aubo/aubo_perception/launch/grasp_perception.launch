@@ -23,6 +23,8 @@
   <!-- YOLO 使用的 Python 解释器和权重路径，换机器时需按本地安装位置覆盖。 -->
   <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
   <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
+  <arg name="yolo11n_model_path" default=""/>
+  <arg name="initial_detection_model" default="gc_yolo"/>
   <arg name="yolo_engine" default="" doc="TensorRT engine path for YOLO; empty selects PyTorch"/>
   <arg name="yolo_gpu_device" default="0" doc="CUDA device index for TensorRT"/>
   <!-- 桌高与物高单位为米；target_frame 是分拣结果坐标系，应与桌高、工作区和 TF 保持一致。 -->
@@ -46,6 +48,8 @@
       <arg name="config" value="$(arg yolo_config)"/>
       <arg name="python" value="$(arg python)"/>
       <arg name="model_path" value="$(arg model_path)"/>
+      <arg name="yolo11n_model_path" value="$(arg yolo11n_model_path)"/>
+      <arg name="initial_detection_model" value="$(arg initial_detection_model)"/>
       <arg name="image_topic" value="$(arg image_topic)"/>
       <arg name="detections_topic" value="$(arg boxes_topic)"/>
       <arg name="annotated_image_topic" value="$(arg annotated_image_topic)"/>

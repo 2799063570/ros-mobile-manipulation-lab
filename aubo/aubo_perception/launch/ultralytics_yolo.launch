@@ -15,6 +15,8 @@
   <arg name="detections_topic" default="/yolo/detections"/>
   <arg name="image_topic" default="/camera/color/image_raw"/>
   <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
+  <arg name="yolo11n_model_path" default=""/>
+  <arg name="initial_detection_model" default="gc_yolo"/>
   <arg name="annotated_image_topic" default="/yolo/annotated_image"/>
   <!-- 通过指定解释器启动节点；先加载配置，再用显式参数覆盖同名设置。 -->
   <node pkg="aubo_perception"
@@ -26,6 +28,8 @@
     <param name="detections_topic" value="$(arg detections_topic)"/>
     <param name="image_topic" value="$(arg image_topic)"/>
     <param name="model_path" value="$(arg model_path)"/>
+    <param name="yolo11n_model_path" value="$(arg yolo11n_model_path)"/>
+    <param name="initial_detection_model" value="$(arg initial_detection_model)"/>
     <param name="annotated_image_topic" value="$(arg annotated_image_topic)"/>
     <param name="input_mode" value="$(arg input_mode)"/>
     <param name="image_path" value="$(arg image_path)"/>

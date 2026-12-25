@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+  <arg name="console_prefix" default=""/>
   <!-- 真机 ros_control 底层入口：连接控制柜、加载控制器并启动轨迹执行通道。 -->
   <!-- robot_ip、账号和碰撞等级必须与实际控制柜配置一致。 -->
   <arg name="robot_ip" default="192.168.1.2"/>
@@ -21,6 +22,7 @@
   <arg name="require_real_robot" default="true"/>
   <arg name="use_realtime_feedback" default="false"/>
   <arg name="feedback_timeout" default="0.2"/>
+  <arg name="adaptive_jtc_queue" default="false"/>
   <arg name="max_command_queue_duration" default="1.0"/>
   <arg name="motion_trace_prefix" default=""/>
   <arg name="motion_trace_capacity" default="120000"/>
@@ -39,7 +41,7 @@
   <!-- 控制器统一放在 /aubo_i5 命名空间，避免与其他机械臂实例冲突。 -->
   <group ns="aubo_i5">
     <rosparam file="$(find aubo_ros_control)/config/controllers.yaml" command="load"/>
-    <node name="aubo_hw_node" pkg="aubo_ros_control" type="aubo_hw_node"
+    <node name="aubo_hw_node" pkg="aubo_ros_control" type="aubo_hw_node" launch-prefix="$(arg console_prefix)"
           output="screen" required="true">
       <env name="LD_LIBRARY_PATH"
            value="$(find aubo_sdk)/lib/lib64/aubocontroller:$(find aubo_sdk)/lib/lib64/log4cplus:$(find aubo_sdk)/lib/lib64/config:$(optenv LD_LIBRARY_PATH)"/>
@@ -54,6 +56,7 @@
       <param name="require_real_robot" value="$(arg require_real_robot)"/>
       <param name="use_realtime_feedback" value="$(arg use_realtime_feedback)"/>
       <param name="feedback_timeout" value="$(arg feedback_timeout)"/>
+      <param name="adaptive_jtc_queue" value="$(arg adaptive_jtc_queue)"/>
       <param name="max_command_queue_duration" value="$(arg max_command_queue_duration)"/>
       <param name="motion_trace_prefix" value="$(arg motion_trace_prefix)"/>
       <param name="motion_trace_capacity" value="$(arg motion_trace_capacity)"/>

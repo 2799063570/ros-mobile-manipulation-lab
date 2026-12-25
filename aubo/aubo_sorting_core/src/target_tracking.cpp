@@ -15,6 +15,8 @@ namespace aubo_sorting_core
     State state;
     {
       std::lock_guard<std::mutex> lock(data_mutex_);
+      if (!detection_model_epoch_.isZero() && message->header.stamp <= detection_model_epoch_)
+        return;
       detections_ = message; // 保存检测到的对象 头+检测到的对象数组
       detections_wall_time_ = ros::WallTime::now();
       state = state_;

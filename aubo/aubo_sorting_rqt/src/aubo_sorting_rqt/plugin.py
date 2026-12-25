@@ -1,7 +1,8 @@
 import argparse
+import sys
 
 import yaml
-from python_qt_binding.QtCore import QTimer
+from python_qt_binding.QtCore import QProcess, QTimer
 from python_qt_binding.QtWidgets import QFileDialog
 from rqt_gui_py.plugin import Plugin
 
@@ -30,6 +31,7 @@ class SortingPlugin(Plugin):
         self._widget.parameters_requested.connect(self._bridge.apply)
         self._widget.refresh_requested.connect(self._bridge.refresh)
         self._widget.export_requested.connect(self._export)
+        self._widget.review_button.clicked.connect(self._review)
         self._timer = QTimer(self._widget)
         self._timer.timeout.connect(self._tick)
         self._timer.start(200)
@@ -71,6 +73,13 @@ class SortingPlugin(Plugin):
             self._widget.notice.setText(str(value))
         self._tick()
 
+    def _review(self):
+        # Run outside the control panel so disk access and plotting cannot block its UI.
+        folder = self._bridge.snapshot().get('review_dir')
+        args = ['-m', 'aubo_sorting_rqt.review', folder or '--browse']
+        if not QProcess.startDetached(sys.executable, args):
+            self._widget.notice.setText('核对窗口启动失败，请检查工作空间环境。')
+
     def _export(self):
         config = self._bridge.snapshot().get('config', {})
         if not config:
@@ -80,7 +89,7 @@ class SortingPlugin(Plugin):
         if path:
             try:
                 with open(path, 'w') as stream:
-                    keys = [key for key, *_ in PARAMETERS] + list(PLANNER_PARAMETERS)
+                    keys = [key for key, *_ in PARAMETERS] + list(PLANNER_PARAMETERS) + ['detection_model']
                     yaml.safe_dump({key: config[key] for key in keys if key in config}, stream, allow_unicode=True)
                 self._widget.log('已导出服务器实际参数：'+path)
             except OSError as error:

@@ -1,5 +1,6 @@
 #include <aubo_sorting_core/sorting_task.hpp>
 #include <aubo_sorting_core/trajectory_audit.hpp>
+#include <aubo_sorting_core/payload_collision.hpp>
 #include <moveit_msgs/GetMotionPlan.h>
 #include <moveit_msgs/GetPlanningScene.h>
 #include <moveit/robot_trajectory/robot_trajectory.h>
@@ -26,13 +27,18 @@ bool SortingTask::externalPlan(const moveit_msgs::MotionPlanRequest& request,
   rt.getRobotTrajectoryMsg(plan.trajectory_);
   return true;
 }
-bool SortingTask::revalidatePlan(const moveit::planning_interface::MoveGroupInterface::Plan& plan,
-    const moveit_msgs::MotionPlanRequest& request) {
+bool SortingTask::revalidatePlan(moveit::planning_interface::MoveGroupInterface::Plan& plan,
+    const moveit_msgs::MotionPlanRequest& request,
+    moveit::planning_interface::MoveGroupInterface::Plan* alternative) {
   return runExperimentStage("collision_audit", "frozen full PlanningScene", [&]() {
     moveit_msgs::GetPlanningScene srv;
     srv.request.components.components = 1023;
     auto client = nh_.serviceClient<moveit_msgs::GetPlanningScene>("/get_planning_scene");
     if (!client.call(srv)) { setFailure("SCENE_AUDIT_FAILED", "cannot fetch PlanningScene"); return false; }
+    if (payload_pending_ && !payload::matches(srv.response.scene,payload_)) {
+      setFailure("PAYLOAD_SCENE_FAILED","carried object changed or missing before execution");
+      return false;
+    }
     planning_scene::PlanningScene scene(arm_->getRobotModel());
     if (!scene.setPlanningSceneMsg(srv.response.scene)) {
       setFailure("SCENE_AUDIT_FAILED", "invalid scene snapshot"); return false;
@@ -43,8 +49,21 @@ bool SortingTask::revalidatePlan(const moveit::planning_interface::MoveGroupInte
     if (!current) { setFailure("SCENE_AUDIT_FAILED", "current robot state unavailable"); return false; }
     moveit_msgs::RobotState start;
     moveit::core::robotStateToRobotStateMsg(*current, start);
-    const auto report = auditTrajectory(scene, start, plan.trajectory_, group_name_,
-        trajectory_audit_step_, request.path_constraints, request.goal_constraints);
+    // Check both options against the original TCP goal, not the IK joint
+    // target. A rejected shortcut must never skip the original path's audit.
+    auto audit = [&](const moveit_msgs::RobotTrajectory& path) {
+      return auditTrajectory(scene, start, path, group_name_, trajectory_audit_step_,
+                             request.path_constraints, request.goal_constraints);
+    };
+    auto report = audit(alternative ? alternative->trajectory_ : plan.trajectory_);
+    if (alternative) {
+      if (report.valid)
+        plan = std::move(*alternative);
+      else {
+        ROS_WARN_STREAM("Shorter transfer rejected by original pose/scene constraints: " << report.reason);
+        report = audit(plan.trajectory_);
+      }
+    }
     recordAudit(srv.response.scene, start, plan.trajectory_, request, report.valid, report.reason, report.samples);
     if (!report.valid) setFailure("SCENE_AUDIT_FAILED", report.reason);
     return report.valid;

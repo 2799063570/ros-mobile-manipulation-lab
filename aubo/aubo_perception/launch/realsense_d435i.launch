@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+  <arg name="console_prefix" default=""/>
   <!-- 独立 RGB-D 采集入口；安装到机器人时由上层入口决定 TF 发布权。 -->
   <arg name="serial_no" default=""/>
   <arg name="camera_name" default="camera"/>
@@ -15,6 +16,7 @@
   <arg name="accel_fps" default="200"/>
 
   <include file="$(find realsense2_camera)/launch/rs_camera.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="serial_no" value="$(arg serial_no)"/>
     <arg name="camera" value="$(arg camera_name)"/>
     <arg name="tf_prefix" value="$(arg camera_name)"/>

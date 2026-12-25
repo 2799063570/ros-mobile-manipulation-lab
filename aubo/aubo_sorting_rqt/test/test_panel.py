@@ -119,6 +119,20 @@ class PanelTest(unittest.TestCase):
         APP.processEvents()
         self.assertFalse(self.widget.grab().isNull())
 
+    def test_unreachable_is_red_and_excluded_from_ready_count(self):
+        frame, rows = model.queue_rows({'frame_id':'base_link','targets':{'10':{
+            'status':'unreachable', 'position':[-.107,-.866,.034], 'category':'can',
+            'unreachable_stage':'PREGRASP'}}})
+        data = self.data('READY')
+        data.update(frame=frame, rows=rows)
+        self.widget.render(data)
+        self.assertIn('可领取 0', self.widget.queue_summary.text())
+        self.assertIn('不可达 1', self.widget.queue_summary.text())
+        status=self.widget.table.item(0,2)
+        self.assertEqual(status.text(),'不可达')
+        self.assertEqual(status.foreground().color().name(),'#aa1526')
+        self.assertIn('预抓取',status.toolTip())
+
     def test_bad_queue_geometry_is_rejected(self):
         for document in ({}, {'targets': []}, {'targets': {'1': {'position': [float('nan'), 0., 0.]}}}):
             with self.assertRaises((ValueError, TypeError)):
@@ -157,6 +171,32 @@ class PanelTest(unittest.TestCase):
         self.widget.render(moving)
         self.assertFalse(self.widget.editors['stacked_grasp_offset_z'].isEnabled())
         self.assertFalse(self.widget.apply_button.isEnabled())
+
+    def test_header_reports_confirmed_settings_after_algorithm_switch(self):
+        data = self.data()
+        data.update(planners={'ompl': ['RRTConnect'], 'nsg': ['NSG-RRT-Connect']},
+                    detector_switch_available=True, default_pipeline='ompl')
+        data['config'].update(velocity_scaling=.5, acceleration_scaling=.5,
+                              detection_model='gc_yolo', planning_pipeline='ompl', planner_id='RRTConnect')
+        self.widget.render(data)
+        self.widget.choose_algorithms.click()
+        tabs = self.widget.tabs
+        self.assertEqual(tabs.tabText(tabs.currentIndex()), '在线调参与算法')
+        requests = []
+        self.widget.parameters_requested.connect(requests.append)
+        for combo, key in [(self.widget.detector_combo, 'yolo11n'),
+                           (self.widget.pipeline_combo, 'nsg'), (self.widget.planner_combo, 'NSG-RRT-Connect')]:
+            self.assertTrue(combo.isEnabled())
+            combo.setCurrentIndex(combo.findData(key))
+        self.widget.apply_button.click()
+        self.assertIn('GC-YOLO', self.widget.active_algorithms.text())
+        self.assertEqual(requests[-1]['detection_model'], 'yolo11n')
+        self.widget.configuration(requests[-1], force=True)
+        for part in ('YOLO11n-OBB', 'nsg / NSG-RRT-Connect', '速度 0.5', '加速度 0.5'):
+            self.assertIn(part, self.widget.active_algorithms.text())
+        self.widget.render(dict(data, state='PICKING'))
+        self.assertFalse(self.widget.detector_combo.isEnabled())
+        self.assertFalse(self.widget.pipeline_combo.isEnabled())
 
     def test_planner_selection_applies_strings_and_preserves_draft_until_reply(self):
         data = self.data()

@@ -59,6 +59,7 @@ struct AuboHardwareFeedbackTestAccess
     static std::uint64_t ignored(AuboHardwareInterface& hardware)
     { return hardware.ignored_push_samples_.load(); }
     static bool fresh(AuboHardwareInterface& hardware) { return hardware.motionFeedbackFresh(); }
+    static double peakAgeMs(AuboHardwareInterface& hardware) { return hardware.feedback_age_max_ms_.load(); }
     static void capture(AuboHardwareInterface& hardware, const std::string& prefix)
     { hardware.motion_trace_.reset(new HardwareMotionTrace(prefix, 64)); }
     static bool dumpCapture(AuboHardwareInterface& hardware)
@@ -79,11 +80,13 @@ class SnapshotHardware : public aubo_ros_control::AuboHardwareInterface
 {
 public:
     explicit SnapshotHardware(ros::NodeHandle& nh) : AuboHardwareInterface(nh) {}
+    std::vector<std::chrono::steady_clock::time_point> requests; // Read only after join.
     std::atomic<int> mode{0}, calls{0};
     std::atomic<bool> entered{false}, release{false};
 private:
     int readFeedbackSnapshot(aubo_robot_namespace::wayPoint_S& point) override
     {
+        requests.push_back(std::chrono::steady_clock::now());
         const int selected = mode.load();
         ++calls;
         if (selected == 1)
@@ -153,6 +156,30 @@ TEST(AuboHardwareStartup, ReadFailureInvalidToolAndStartupFailureCannotSucceed)
     hardware.startup_result = -1;
     EXPECT_FALSE(Access::startup(hardware));
     EXPECT_EQ(hardware.startup_calls, 1);
+}
+
+TEST(AuboHardwareFeedback, PushExtendsDeadlineAndQueriesRemainRateLimited)
+{
+    using Access = aubo_ros_control::AuboHardwareFeedbackTestAccess;
+    using Clock = std::chrono::steady_clock;
+    ros::NodeHandle nh("/hardware_feedback_deadline_test");
+    SnapshotHardware hardware(nh);
+    Access::prepare(hardware, nh);
+    aubo_robot_namespace::wayPoint_S point{};
+    Access::receive(hardware, &point);
+    Access::startPolling(hardware);
+    ros::WallDuration(0.025).sleep();
+    const auto last_push = Clock::now();
+    Access::receive(hardware, &point);
+    const auto end = last_push + std::chrono::seconds(1);
+    while (hardware.calls.load() < 4 && Clock::now() < end)
+        ros::WallDuration(0.005).sleep();
+    Access::stopPolling(hardware);
+    ASSERT_GE(hardware.requests.size(), 4u);
+    EXPECT_GE(hardware.requests.front() - last_push, std::chrono::milliseconds(60));
+    // Mock entry is just after the actual request timestamp.
+    for (std::size_t i = 1; i < hardware.requests.size(); ++i)
+        EXPECT_GE(hardware.requests[i] - hardware.requests[i-1], std::chrono::milliseconds(39));
 }
 
 TEST(AuboHardwareFeedback, QueryTakeoverRejectsDelayedPushesEvenWhileNextQueryIsBlocked)
@@ -231,6 +258,7 @@ TEST(AuboHardwareFeedback, QueryTakeoverRejectsDelayedPushesEvenWhileNextQueryIs
         EXPECT_GT((ros::Time::now() - samples.back().header.stamp).toSec(), 0.2);
     }
     EXPECT_FALSE(Access::fresh(hardware));
+    EXPECT_GT(Access::peakAgeMs(hardware), 200.0);
     EXPECT_FALSE(hardware.isConnected());
 }
 

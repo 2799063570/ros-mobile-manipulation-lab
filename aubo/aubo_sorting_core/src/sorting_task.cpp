@@ -1,5 +1,6 @@
 #include <aubo_sorting_core/sorting_task.hpp>
 #include <aubo_sorting_core/ExperimentAudit.h>
+#include <aubo_perception/SetDetectionModel.h>
 
 // Generic category-sorting task; the executable and ROS node retain their historical names.
 #include "task_utils.hpp"
@@ -36,6 +37,22 @@ SortingTask::SortingTask(ros::NodeHandle nh, ros::NodeHandle private_nh)
   arm_.reset(new moveit::planning_interface::MoveGroupInterface(group_name_));// 初始化MoveGroupInterface
   arm_->setEndEffectorLink(end_effector_link_);
   arm_->setPoseReferenceFrame(target_frame_);
+  if (use_payload_collision_) {
+    const auto model = arm_->getRobotModel();
+    if (!model->hasLinkModel(target_frame_) || !model->hasLinkModel(end_effector_link_))
+      throw std::runtime_error("payload collision needs robot links for target frame and TCP");
+    for (const auto& link : payload_touch_links_)
+      if (!model->hasLinkModel(link)) throw std::runtime_error("unknown payload touch link: " + link);
+  }
+  if (continuous_sorting_) {
+    vertical_reach_ = VerticalReach::fromModel(*arm_->getRobotModel()->getURDF(),
+        target_frame_, end_effector_link_, grasp_rpy_[0], grasp_rpy_[1],
+        arm_->getGoalPositionTolerance(), arm_->getGoalOrientationTolerance());
+    if (!vertical_reach_.enabled())
+      ROS_WARN("Vertical reach precheck unavailable for this model/frame/tool; retaining normal planning");
+    else
+      ROS_INFO("Vertical reach precheck enabled (arm %.3f m, tool %.3f m)", vertical_reach_.arm, vertical_reach_.tool);
+  }
   arm_->setPlanningTime(planning_time_);
   arm_->setPlanningPipelineId(planning_pipeline_);
   if (!planner_id_.empty()) arm_->setPlannerId(planner_id_);
@@ -282,10 +299,12 @@ std::pair<bool, std::string> SortingTask::startOperation(
   // 启动一个新的线程来执行操作 捕获状态+操作函数
   operation_thread_ = std::thread([this, state, operation]() {
     bool success = false;
+    unreachable_remaining_ = false;
     publishState(state);
     try
     {
-      success = runExperimentStage("operation", stateName(state), operation);
+      success = (state == State::OPENING || checkPayloadClear()) &&
+                runExperimentStage("operation", stateName(state), operation);
     }
     catch (const std::exception& exception)
     {
@@ -305,7 +324,8 @@ std::pair<bool, std::string> SortingTask::startOperation(
       publishState(State::STOPPED, "operation cancelled");
     }
     else if (success)
-      publishState(State::READY, "waiting for panel command");
+      publishState(State::READY, unreachable_remaining_ ? "仅剩不可达目标，已跳过，请重新摆放并前往观察位" :
+                                                         "waiting for panel command");
     else
       publishState(State::ERROR, "operation failed");
   });
@@ -433,7 +453,7 @@ bool SortingTask::initialObservationOperation()
 
 bool SortingTask::openOperation()
 {
-  if (!commandGripper(gripper_open_))
+  if (!commandGripper(gripper_open_) || !releasePayload())
     return false;
   std::string model;
   {
@@ -455,6 +475,7 @@ void SortingTask::setupDynamicReconfigure()
   // Seed the server with the YAML values already loaded by loadParameters().
   private_nh_.setParam("planning_pipeline", planning_pipeline_);
   private_nh_.setParam("planner_id", planner_id_);
+  private_nh_.setParam("detection_model", detection_model_);
   private_nh_.setParam("detection_timeout", detection_timeout_);
   private_nh_.setParam("detection_samples", detection_samples_);
   private_nh_.setParam("grasp_offset_x", grasp_offset_x_);
@@ -474,12 +495,34 @@ void SortingTask::setupDynamicReconfigure()
   reconfigure_server_->setCallback(callback);
 }
 
+bool SortingTask::switchDetectionModel(const std::string& model)
+{
+  if (detection_model_.empty() || (model != "gc_yolo" && model != "yolo11n"))
+    return false;
+  auto client = nh_.serviceClient<aubo_perception::SetDetectionModel>("/ultralytics_yolo/select_model");
+  aubo_perception::SetDetectionModel selection;
+  selection.request.model = model;
+  if (!client.call(selection) || !selection.response.success)
+  {
+    ROS_WARN_STREAM("Detector switch failed: " << selection.response.message);
+    return false;
+  }
+  detection_model_ = model;
+  resetInstanceQueueLocked();
+  std::lock_guard<std::mutex> lock(data_mutex_);
+  detection_model_epoch_ = ros::Time::now();
+  detections_.reset();
+  detections_wall_time_ = ros::WallTime();
+  return true;
+}
+
 void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
 {
   // startOperation() uses this mutex when claiming the only motion worker.
   std::lock_guard<std::mutex> lock(operation_mutex_);
   std::lock_guard<std::mutex> queue_lock(queue_mutex_);
   const bool planner_changed = config.planning_pipeline != planning_pipeline_ || config.planner_id != planner_id_;
+  const bool detector_changed = config.detection_model != detection_model_;
   bool planner_valid = true;
   if (planner_changed && !busy_.load())
   {
@@ -517,7 +560,7 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
       config.target_cache_min_observations == target_cache_min_observations_ &&
       config.queue_max_age == instance_queue_.max_age &&
       config.queue_merge_distance==instance_queue_.merge_distance && config.queue_merge_overlap==instance_queue_.merge_overlap &&
-      config.minimum_gripper_height==minimum_gripper_height_ && !planner_changed;
+      config.minimum_gripper_height==minimum_gripper_height_ && !planner_changed && !detector_changed;
   const bool finite = std::isfinite(config.detection_timeout) && std::isfinite(config.grasp_offset_x) &&
       std::isfinite(config.grasp_offset_y) && std::isfinite(config.velocity_scaling) &&
       std::isfinite(config.acceleration_scaling) && std::isfinite(config.queue_max_age) &&
@@ -531,10 +574,12 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
       config.queue_max_age > instance_queue_.retention || config.queue_max_age > queue_reserved_max_age_ ||
       config.queue_merge_distance>instance_queue_.match_distance || config.queue_merge_distance<=0 ||
       config.queue_merge_overlap<=0 || config.queue_merge_overlap>1 || config.minimum_gripper_height<0 ||
-      config.minimum_gripper_height>=std::min({pregrasp_height_,lift_min_height_,preplace_height_}))
+      config.minimum_gripper_height>=std::min({pregrasp_height_,lift_min_height_,preplace_height_}) ||
+      (detector_changed && !switchDetectionModel(config.detection_model)))
   {
     config.planning_pipeline = planning_pipeline_;
     config.planner_id = planner_id_;
+    config.detection_model = detection_model_;
     config.detection_timeout = detection_timeout_;
     config.detection_samples = detection_samples_;
     config.grasp_offset_x = grasp_offset_x_;
@@ -549,11 +594,15 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
     config.queue_merge_overlap=instance_queue_.merge_overlap;
     config.minimum_gripper_height=minimum_gripper_height_;
     if (!unchanged)
-      ROS_WARN_THROTTLE(2.0, "Sorting parameters rejected: task busy, unavailable planner/external planning service, or invalid height/timeout/queue bounds");
+      ROS_WARN_THROTTLE(2.0, "Sorting parameters rejected: task busy, algorithm unavailable, or invalid task parameters");
     return;
   }
   detection_timeout_ = config.detection_timeout;
   detection_samples_ = config.detection_samples;
+  if (grasp_offset_x_ != config.grasp_offset_x || grasp_offset_y_ != config.grasp_offset_y) {
+    instance_queue_.invalidate();
+    resetEmptyObservation("grasp_offset_changed");
+  }
   grasp_offset_x_ = config.grasp_offset_x;
   grasp_offset_y_ = config.grasp_offset_y;
   stacked_grasp_offset_z_ = config.stacked_grasp_offset_z;

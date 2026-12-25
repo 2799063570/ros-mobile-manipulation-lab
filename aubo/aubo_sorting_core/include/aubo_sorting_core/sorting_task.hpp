@@ -20,6 +20,7 @@
 #include <std_srvs/Trigger.h>
 #include <tf/transform_listener.h>
 #include <aubo_sorting_core/instance_queue.hpp>
+#include <aubo_sorting_core/reachability.hpp>
 #include <aubo_sorting_core/completion_counts.hpp>
 
 #include <atomic>
@@ -115,9 +116,13 @@ private:
   void experimentEvent(const std::string& kind, const std::string& stage,
                        const std::string& description, const std::string& status,
                        double elapsed = 0.0, std::uint64_t span = 0, std::uint64_t parent = 0,
-                       const std::function<void(std::ostream&)>& append_fields = {});
+                       const std::function<void(std::ostream&)>& append_fields = {},
+                       std::uint64_t event_instance = 0);
   bool pickAndPlaceImpl(const aubo_perception::DetectedObject& detected);
-  bool planAndExecuteImpl(const std::string& description, double wrist1_limit);
+  bool planAndExecuteImpl(const std::string& description, double wrist1_limit,
+                          const geometry_msgs::PoseStamped* transfer_goal);
+  bool setSeededIkTarget(const geometry_msgs::PoseStamped& pose, const moveit_msgs::Constraints& constraints,
+                         double timeout);
   bool cartesianToImpl(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete);
   bool commandGripperImpl(double position);
   bool commandInspireGripper(double position);
@@ -126,8 +131,9 @@ private:
                         aubo_perception::DetectedObject& detected);
   bool externalPlan(const moveit_msgs::MotionPlanRequest& request,
                     moveit::planning_interface::MoveGroupInterface::Plan& plan);
-  bool revalidatePlan(const moveit::planning_interface::MoveGroupInterface::Plan& plan,
-                      const moveit_msgs::MotionPlanRequest& request);
+  bool revalidatePlan(moveit::planning_interface::MoveGroupInterface::Plan& plan,
+                      const moveit_msgs::MotionPlanRequest& request,
+                      moveit::planning_interface::MoveGroupInterface::Plan* alternative = nullptr);
   void recordPlan(const moveit::planning_interface::MoveGroupInterface::Plan& plan);
   void recordAudit(const moveit_msgs::PlanningScene& scene, const moveit_msgs::RobotState& start,
                    const moveit_msgs::RobotTrajectory& trajectory,
@@ -165,6 +171,8 @@ private:
   bool continuousSortingOperation();
   void targetWorker();
   void resetInstanceQueue();
+  void resetInstanceQueueLocked();
+  bool switchDetectionModel(const std::string& model);
   // The caller holds queue_mutex_ while resetting or reading the observation window.
   void resetEmptyObservation(const char* reason);
   EmptyObservation emptyObservation(const ros::WallTime& now) const;
@@ -182,9 +190,10 @@ private:
                        double& x, double& y);
   bool moveToPreplace(double x, double y, double z, const std::string& category);
   bool moveToPose(const geometry_msgs::PoseStamped& pose, const std::string& description,
-                  bool constrain_pregrasp_wrist1 = false);
+                  bool constrain_pregrasp_wrist1 = false, bool preplace = false);
   bool moveNamed(const std::string& target);
-  bool planAndExecute(const std::string& description, double wrist1_limit = 0.0);
+  bool planAndExecute(const std::string& description, double wrist1_limit = 0.0,
+                      const geometry_msgs::PoseStamped* transfer_goal = nullptr);
   bool usesNativeNsg() const;
   bool executeNsg(const moveit_msgs::RobotTrajectory& trajectory);
   bool cartesianTo(const geometry_msgs::PoseStamped& target_pose,
@@ -196,6 +205,12 @@ private:
 
   bool waitForGraspPlugin();
   bool setGraspAttachment(const std::string& model_name, bool attach);
+  bool checkPayloadClear();
+  bool attachForLift(const moveit_msgs::CollisionObject& box,
+                     moveit_msgs::AttachedCollisionObject& restore_after_lift);
+  bool applyPayload(const moveit_msgs::AttachedCollisionObject& payload);
+  bool releasePayload();
+  bool readPayloadScene(moveit_msgs::PlanningScene& scene);
   void releaseAttachedObjectNoWait();
 
   void updateTargetCache(const aubo_perception::DetectedObjectArray& message);
@@ -224,9 +239,12 @@ private:
 
   ros::Publisher experiment_publisher_, experiment_trajectory_publisher_, experiment_audit_publisher_;
   bool experiment_enabled_{false}, revalidate_trajectories_{false};
+  bool optimize_transfers_{false};
   double trajectory_audit_step_{0.02};
   std::string experiment_run_id_, experiment_condition_, experiment_scene_id_;
   std::string planning_pipeline_, planner_id_, planning_service_;
+  std::string detection_model_;
+  ros::Time detection_model_epoch_;
   std::atomic<std::uint64_t> experiment_sequence_{0};
   ros::Publisher state_publisher_;
   ros::Publisher progress_publisher_;
@@ -335,6 +353,13 @@ private:
   int observation_verification_min_frames_{1};
   int target_cache_min_observations_{5};
   bool use_grasp_attachment_{true};
+  bool use_payload_collision_{false};
+  double payload_xy_padding_{0.0};
+  std::vector<std::string> payload_touch_links_;
+  // Only the serialized operation worker writes these. Keep the recovery
+  // interlock if closing, scene synchronization or release was interrupted.
+  bool payload_pending_{false};
+  moveit_msgs::AttachedCollisionObject payload_;
   bool verify_observation_detections_{false};
   bool auto_move_to_observation_{true};
   bool auto_start_{false};
@@ -369,6 +394,11 @@ private:
   std::thread operation_thread_;
   using ObjectQueue = InstanceQueue<aubo_perception::DetectedObject>;
   ObjectQueue instance_queue_;
+  VerticalReach vertical_reach_;
+  void checkQueueReachability();  // caller holds queue_mutex_
+  ros::WallTime unreachable_since_;
+  int unreachable_frames_{0};
+  bool unreachable_remaining_{false};  // motion worker only
   bool continuous_sorting_{true};
   double queue_frame_max_age_{1.0}, queue_empty_confirmation_{2.0}, queue_reserved_max_age_{30.0};
   double queue_place_exclusion_radius_{0.08}, queue_gripper_exclusion_radius_{0.10};

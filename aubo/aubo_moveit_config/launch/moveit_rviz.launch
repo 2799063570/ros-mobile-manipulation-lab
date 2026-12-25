@@ -1,7 +1,8 @@
 <launch>
+  <arg name="console_prefix" default=""/>
 
   <arg name="debug" default="false" />
-  <arg unless="$(arg debug)" name="launch_prefix" value="" />
+  <arg unless="$(arg debug)" name="launch_prefix" value="$(arg console_prefix)" />
   <arg     if="$(arg debug)" name="launch_prefix" value="gdb --ex run --args" />
 
   <arg name="rviz_config" default="" />

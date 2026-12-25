@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<launch>
+  <!-- 统一入口。默认仅启动验证工作台，实机分拣必须明确选择 exp:=2。 -->
+  <arg name="exp" default="1" doc="1 视觉与配对规划验证，2 实机连续分拣与记录"/>
+  <!-- if 和 unless 只接受布尔值。其他编号在解析阶段报错，避免误入实机分支。 -->
+  <arg name="validation" value="$(eval {'1':true,'2':false}.get(str(arg('exp')), 'exp 必须为 1 或 2'))"/>
+  <arg name="start_robot" default="$(eval arg('exp') == 2)" doc="启动实机驱动和 MoveIt。验证默认关闭，分拣默认开启"/>
+  <arg name="robot_ip" default="192.168.1.2" doc="本入口启动实机驱动时使用的控制柜地址"/>
+  <arg name="rviz" default="true" doc="随实机工位启动 RViz"/>
+
+  <!-- 实验 1：检测与规划服务可以独立开关。缺少 MoveIt 时规划服务等待，检测仍可用。 -->
+  <group if="$(arg validation)">
+    <arg name="start_detection" default="true" doc="启动双模型检测服务"/>
+    <arg name="start_camera" default="$(arg start_detection)" doc="已有相机节点或只读视频时设为 false"/>
+    <arg name="device" default="0" doc="视觉推理设备，0 为第一块 GPU，也可填 cpu"/>
+    <arg name="start_paired_planning" default="true" doc="启动配对规划及轨迹复核服务"/>
+    <arg name="nsg_device" default="cuda" doc="随工位启动的 NSG 后端设备"/>
+
+    <!-- 仅显式请求实机规划时启动工位。相机归工作台管理，避免重复打开同一设备。 -->
+    <include if="$(eval arg('start_robot') and arg('start_paired_planning'))"
+             file="$(find aubo_thesis_experiments)/launch/sorting_comparison_real.launch">
+      <arg name="planning_only" value="true"/>
+      <arg name="robot_ip" value="$(arg robot_ip)"/>
+      <arg name="rviz" value="$(arg rviz)"/>
+      <arg name="nsg_device" value="$(arg nsg_device)"/>
+    </include>
+    <include file="$(find aubo_thesis_experiments)/launch/experiment_workbench.launch" pass_all_args="true"/>
+  </group>
+
+  <!-- 实验 2：沿用分拣入口的算法、场景、记录模式和运行编号。动作由操作者在面板发起。 -->
+  <include unless="$(arg validation)" file="$(find aubo_thesis_experiments)/launch/run_real_experiment.launch"
+           pass_all_args="true">
+    <arg name="auto_move_to_observation" value="false"/>
+    <arg name="auto_start" value="false"/>
+  </include>
+</launch>

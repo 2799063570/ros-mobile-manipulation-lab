@@ -13,6 +13,7 @@ from python_qt_binding.QtWidgets import (
 )
 
 from .model import ACTIONS, IDLE_STATES, PARAMETERS, PLANNER_PARAMETERS, PHASES, QUEUE_STATES, STATES, available_actions, process_step, state_code
+from .model import DETECTION_MODELS
 
 COLORS = {'bottle': '#059669', 'can': '#0284c7', 'box': '#b45309'}
 
@@ -68,6 +69,7 @@ class QueueMap(QWidget):
         painter.drawText(2, int(bounds.bottom()), '{:.2f}'.format(ymin))
         if xmax <= xmin or ymax <= ymin:
             return
+        labels, occupied = [], []
         for row in self.rows:
             x, y, _ = row['position']
             if not (xmin <= x <= xmax and ymin <= y <= ymax):
@@ -77,11 +79,29 @@ class QueueMap(QWidget):
             color = COLORS.get(row['category'], '#64748b')
             if row.get('status') in ('done', 'review'):
                 color = '#aab5bf'
+            skipped = row.get('status') == 'unreachable'
+            if skipped:
+                color = '#c52434'
             painter.setBrush(QColor(color))
             painter.setPen(QPen(QColor('#152c3e'), 3 if row.get('status') == 'reserved' else 1))
             painter.drawEllipse(QRectF(px-6, py-6, 12, 12))
-            painter.setPen(QColor('#243b4d'))
-            painter.drawText(int(px+9), int(py+4), '#{} {}'.format(row['id'], row['category']))
+            occupied.append(QRectF(px-7, py-7, 14, 14))
+            labels.append((skipped, px, py, row))
+        # Prefer the unreachable labels when several instances share a small area.
+        metrics = painter.fontMetrics()
+        for skipped, px, py, row in sorted(labels, key=lambda item: not item[0]):
+            painter.setPen(QColor('#b61929' if skipped else '#243b4d'))
+            ident = '#{}'.format(row['id'])
+            for text in (ident + ' ' + ('不可达' if skipped else row['category']), ident):
+                width, height = metrics.horizontalAdvance(text)+3, metrics.height()
+                choices = (QRectF(x, py+dy-height/2, width, height)
+                           for dy in (0, -height, height) for x in (px+9, px-9-width))
+                rect = next((r for r in choices if bounds.contains(r) and
+                             not any(r.intersects(other) for other in occupied)), None)
+                if rect is not None:
+                    painter.drawText(rect, Qt.AlignCenter, text)
+                    occupied.append(rect)
+                    break
 
 
 class SortingWidget(QWidget):
@@ -121,7 +141,18 @@ class SortingWidget(QWidget):
         root = QVBoxLayout(self)
         title = QLabel('AUBO  /  分拣工作台')
         title.setStyleSheet('font-size: 23px; font-weight: 700; padding: 6px 0;')
-        root.addWidget(title)
+        header = QHBoxLayout()
+        header.addWidget(title)
+        self.active_algorithms = QLabel('等待读取算法及速度')
+        self.active_algorithms.setTextFormat(Qt.PlainText)
+        self.active_algorithms.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.active_algorithms.setWordWrap(True)
+        header.addWidget(self.active_algorithms, 1)
+        self.choose_algorithms = QPushButton('选择算法')
+        header.addWidget(self.choose_algorithms)
+        self.review_button = QPushButton('结果核对与绘图')
+        header.addWidget(self.review_button)
+        root.addLayout(header)
         self.status = QLabel('等待分拣节点连接')
         self.status.setStyleSheet('font-size: 16px; font-weight: 600;')
         root.addWidget(self.status)
@@ -224,8 +255,18 @@ class SortingWidget(QWidget):
         note = QLabel('在空闲、就绪或停止后应用。执行中的任务保持当前参数；以下“实际值”以服务器返回结果为准。')
         note.setWordWrap(True)
         layout.addWidget(note)
-        algorithms = QGroupBox('运动规划算法选择')
+        algorithms = QGroupBox('检测与规划算法')
         form = QFormLayout(algorithms)
+        self.detector_combo = QComboBox()
+        self.detector_combo.addItem('固定检测器', '')
+        self.detector_combo.model().item(0).setEnabled(False)
+        for key, label in DETECTION_MODELS.items():
+            self.detector_combo.addItem(label, key)
+        self.detector_combo.setEnabled(False)
+        self.detector_combo.currentIndexChanged.connect(self._mark_dirty)
+        self.detector_actual = QLabel('尚未连接')
+        form.addRow('检测模型', self.detector_combo)
+        form.addRow('实际检测模型', self.detector_actual)
         self.pipeline_combo = QComboBox()
         self.planner_combo = QComboBox()
         self.pipeline_combo.setEnabled(False)
@@ -287,6 +328,7 @@ class SortingWidget(QWidget):
         self.parameter_note.setWordWrap(True)
         layout.addWidget(self.parameter_note)
         self.tabs.addTab(page, '在线调参与算法')
+        self.choose_algorithms.clicked.connect(lambda: self.tabs.setCurrentWidget(page))
 
     @staticmethod
     def _combo_choices(combo, choices, selected, default_label):
@@ -319,6 +361,8 @@ class SortingWidget(QWidget):
         if self.pipeline_combo.isEnabled():
             values.update(planning_pipeline=self.pipeline_combo.currentData() or '',
                           planner_id=self.planner_combo.currentData() or '')
+        if self.detector_combo.isEnabled():
+            values['detection_model'] = self.detector_combo.currentData()
         self.parameters_requested.emit(values)
 
     def _history(self):
@@ -357,6 +401,13 @@ class SortingWidget(QWidget):
                     self._fill_planners(config['planning_pipeline'], config['planner_id'])
         else:
             self.planner_actual.setText('当前节点未提供算法在线参数')
+        detector = config.get('detection_model', '')
+        self.detector_actual.setText(DETECTION_MODELS.get(detector, '固定检测器'))
+        self.active_algorithms.setText('已应用    {}    ·    {}    ·    速度 {}    加速度 {}'.format(
+            self.detector_actual.text(), self.planner_actual.text(),
+            config.get('velocity_scaling', '—'), config.get('acceleration_scaling', '—')))
+        if force or not self._dirty:
+            self.detector_combo.setCurrentIndex(max(0, self.detector_combo.findData(detector)))
         self._filling = False
         if force:
             self._dirty = False
@@ -423,12 +474,16 @@ class SortingWidget(QWidget):
             for label in self.actual.values():
                 label.setText('尚未连接')
             self.planner_actual.setText('尚未连接')
+            self.detector_actual.setText('尚未连接')
+            self.active_algorithms.setText('等待读取算法及速度')
         idle = connected and state in IDLE_STATES and not data.get('pending') and not fault
         supported = all(key in config for key in PLANNER_PARAMETERS)
         external = data.get('external_planning_service', '')
         self.pipeline_combo.setEnabled(idle and supported and bool(planners) and not external)
         selected_pipeline = self.pipeline_combo.currentData() or default_pipeline
         self.planner_combo.setEnabled(self.pipeline_combo.isEnabled() and selected_pipeline in planners)
+        self.detector_combo.setEnabled(idle and config.get('detection_model') in DETECTION_MODELS
+                                       and data.get('detector_switch_available', False))
         if external:
             planner_note = '当前使用外部规划服务 {}；请通过原启动入口配置算法。'.format(external)
         elif not supported:
@@ -450,8 +505,8 @@ class SortingWidget(QWidget):
         self.map_group.setTitle('工作台目标 · {}'.format(data.get('frame') or '等待坐标系'))
         counts = {status: sum(row.get('status') == status for row in rows) for status in QUEUE_STATES}
         allowed = ', '.join((data.get('cell') or {}).get('sort_classes') or [])
-        self.queue_summary.setText('队列 {} 个  ·  可领取 {}  ·  执行中 {}  ·  队列内已完成 {}  |  允许类别：{}'.format(
-            len(rows), counts['ready'], counts['reserved'], counts['done'], allowed or '等待读取'))
+        self.queue_summary.setText('队列 {} 个  ·  可领取 {}  ·  不可达 {}  ·  执行中 {}  ·  队列内已完成 {}  |  允许类别：{}'.format(
+            len(rows), counts['ready'], counts['unreachable'], counts['reserved'], counts['done'], allowed or '等待读取'))
         statistics = data.get('completed_counts')
         if data.get('completion_error'):
             self.completed_summary.setText('分拣完成统计：数据异常，等待有效上报')
@@ -483,4 +538,9 @@ class SortingWidget(QWidget):
                         item.setToolTip('该目标的上层 Z 修正：{:+.3f} m；显示高度已包含修正和 TCP 离桌下限。'.format(row['grasp_z_correction']))
                     if row.get('status') == 'reserved':
                         item.setBackground(QColor('#d9f3ed'))
+                    elif row.get('status') == 'unreachable':
+                        item.setBackground(QColor('#ffe7e7'))
+                        item.setForeground(QColor('#aa1526'))
+                        phase = '抬升' if row.get('unreachable_stage') == 'LIFT' else '预抓取'
+                        item.setToolTip(phase + '位置超出机械臂垂直抓取范围，队列将跳过此目标。')
                     self.table.setItem(i, j, item)

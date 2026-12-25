@@ -1,0 +1,9 @@
+sensor_msgs/Image image
+---
+bool success
+string message
+aubo_perception/YoloDetectionArray yolo11n
+aubo_perception/YoloDetectionArray gc_yolo
+sensor_msgs/Image yolo11n_image
+sensor_msgs/Image gc_yolo_image
+string metadata_json

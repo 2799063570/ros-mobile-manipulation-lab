@@ -1,45 +1,88 @@
 <?xml version="1.0"?>
 <launch>
-  <arg name="run_id" doc="Unique recording session ID"/>
-  <arg name="scene_id" doc="Setup or batch ID"/>
-  <arg name="condition" doc="Experiment condition ID"/>
-  <arg name="output_dir" doc="New directory for the JSONL recorder"/>
-  <arg name="model_path" doc="Absolute path to PyTorch detector weights"/>
+  <!-- 实验 2：同一次启动共用运行编号。场景名仅用于数据分组。 -->
+  <arg name="run_id" default="" doc="留空按本机时间生成 sorting-年月日时分秒，也可指定唯一编号"/>
+  <arg name="scene_id" default="fixed_cell" doc="工位或布局标签，可重复使用，如 E4-01-near"/>
+  <arg name="filter_xmlrpc" default="true" doc="合并同一节点重复的 XmlRpcDispatch poll (-1)，保留首条和累计次数"/>
+  <arg if="$(arg filter_xmlrpc)" name="console_prefix" value="$(find aubo_thesis_experiments)/sorting_console.py --node"/>
+  <arg unless="$(arg filter_xmlrpc)" name="console_prefix" value=""/>
+  <arg name="condition" default="E4_pilot" doc="日常交互试跑用 E4_pilot，固定对照条件用 S1 至 S4"/>
+  <arg name="output_dir" default="" doc="留空时保存到 ~/aubo_experiments/sorting/运行编号/jsonl"/>
+  <!-- S1、S3 默认加载基线权重，其他条件默认使用 GC-YOLO。 -->
+  <arg name="baseline_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/yolo11n-obb.pt"/>
+  <arg name="model_path" default="$(eval arg('baseline_path') if arg('condition') in ['S1','S3'] else '/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt')"/>
   <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
+  <!-- 复用已有驱动、相机或夹爪时关闭相应启动开关，避免重复控制同一设备。 -->
   <arg name="robot_ip" default="192.168.1.2"/>
   <arg name="start_robot" default="true"/>
   <arg name="start_camera" default="true"/>
   <arg name="start_gripper" default="true"/>
   <arg name="rviz" default="true"/>
   <arg name="rqt" default="true"/>
-  <arg name="velocity_scaling"/>
-  <arg name="acceleration_scaling"/>
+  <!-- 速度和加速度是规划倍率，控制器的跟踪误差和反馈保护另由驱动配置。 -->
+  <arg name="velocity_scaling" default="0.50"/>
+  <arg name="acceleration_scaling" default="0.50"/>
+  <arg name="adaptive_jtc_queue" default="false" doc="按控制柜缓存余量调节主机待发点数，需重新启动驱动。默认沿用固定队列"/>
+  <!-- 固定相机工位的抓放、感知、连续队列和手眼标定配置。 -->
   <arg name="task_config" default="$(find aubo_sorting)/config/eye_to_hand_can_real.yaml"/>
   <arg name="perception_config" default="$(find aubo_sorting)/config/eye_to_hand_can_perception_real.yaml"/>
   <arg name="queue_config" default="$(find aubo_sorting)/config/eye_to_hand_continuous_real.yaml"/>
   <arg name="calibration_file" default="$(find aubo_ros_control)/config/aubo_realsense_handeye_eye_on_base.yaml"/>
   <arg name="gripper_port" default="/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"/>
-  <arg name="use_nsg" default="false"/>
+  <!-- 外部规划服务留空时使用 MoveIt 管线。任务单和日常试跑分别选择记录模式。 -->
   <arg name="planning_service" default=""/>
-  <arg name="planner_id" default="$(eval 'NSG-RRT-Connect' if arg('use_nsg') and not arg('planning_service') else 'RRTConnectkConfigDefault')"/>
-  <arg name="start_trajectory_auditor" default="false"/>
+  <arg name="use_nsg" default="$(eval arg('condition') in ['S3','S4'] and not arg('planning_service'))"/>
+  <arg name="planner_id" default="$(eval 'NSG-RRT-Connect' if arg('use_nsg') and not arg('planning_service') else 'RRTConnect')"/>
+  <arg name="chapter5_design" default=""/>
+  <arg name="record_mode" default="$(eval 'compact' if arg('condition') == 'E4_pilot' and not arg('chapter5_design') else 'full')"
+       doc="compact 精简记录用于分拣核对，full 额外保存逐帧检测、队列和轨迹等明细"/>
+  <arg name="trial_id" default=""/>
+  <arg name="planning_time" default=""/>
+  <!-- 交互模式预加载两条规划管线，初始选择及界面切换独立控制。 -->
+  <arg name="interactive" default="$(eval arg('rqt') and arg('condition') == 'E4_pilot' and not arg('chapter5_design') and not arg('planning_service'))"/>
+  <arg name="optimize_transfers" default="$(arg interactive)" doc="OMPL 长距离抓放前比较同位姿近关节解，保留原有运动限值和复核"/>
+  <arg name="yolo11n_model_path" default="$(eval arg('baseline_path') if arg('interactive') and arg('baseline_path') != arg('model_path') else '')"/>
+  <arg name="initial_detection_model" default="gc_yolo"/>
+  <arg name="start_trajectory_auditor" default="$(eval arg('interactive') or arg('condition') in ['S2','S4'])"/>
   <arg name="revalidate_trajectories" value="$(eval arg('start_trajectory_auditor') or arg('planning_service') != '')"/>
 
+  <!-- 只启动分拣工位及队列服务，观察位和分拣动作由面板发起。 -->
   <include file="$(find aubo_sorting)/launch/scenarios/eye_to_hand_yolo_sorting_real.launch" pass_all_args="true">
+    <arg name="use_nsg" value="$(eval arg('use_nsg') or arg('interactive'))"/>
     <arg name="continuous_sorting" value="true"/>
     <arg name="experiment_enabled" value="true"/>
     <arg name="experiment_run_id" value="$(arg run_id)"/>
     <arg name="experiment_scene_id" value="$(arg scene_id)"/>
     <arg name="experiment_condition" value="$(arg condition)"/>
   </include>
+  <!-- 启动前只生成一次时间编号。记录器读取同一任务参数，确保记录目录和事件编号一致。 -->
+  <param if="$(eval arg('run_id') == '')" name="/color_sorting_task/experiment_run_id"
+         type="yaml" command="/bin/date +sorting-%Y%m%d%H%M%S"/>
+  <param if="$(eval arg('planning_time') != '')" name="/color_sorting_task/planning_time" type="double" value="$(arg planning_time)"/>
+  <param name="/color_sorting_task/optimize_transfers" type="bool" value="$(arg optimize_transfers)"/>
+  <!-- S2 和 S4 使用相同的预放置目标，便于对照。 -->
+  <rosparam if="$(eval arg('condition') in ['S2','S4'])" param="/color_sorting_task/symmetric_place_classes">[]</rosparam>
+  <param if="$(eval (arg('condition') == 'S2' or (arg('interactive') and not arg('use_nsg'))) and not arg('planning_service'))" name="/color_sorting_task/planning_pipeline" value="ompl"/>
 
   <node if="$(arg start_trajectory_auditor)" pkg="aubo_thesis_experiments"
-        type="audit_trajectory_node" name="thesis_trajectory_auditor" output="screen" required="true"/>
+        type="audit_trajectory_node" name="thesis_trajectory_auditor" output="screen" required="true"
+        launch-prefix="$(arg console_prefix)"/>
+  <!-- 记录器只订阅实验事件和反馈，退出后可用 RQt 读取记录并核对抓放结果。 -->
   <node pkg="aubo_thesis_experiments" type="record_experiment.py"
         name="thesis_experiment_recorder" output="screen" required="true">
-    <param name="output_dir" value="$(arg output_dir)"/>
+    <param name="output_dir" value="$(arg output_dir)" type="str"/>
+    <param if="$(eval arg('output_dir') == '' and arg('run_id') != '')"
+           name="output_dir" value="$(env HOME)/aubo_experiments/sorting/$(arg run_id)/jsonl"/>
+    <param name="record_mode" value="$(arg record_mode)" type="str"/>
+    <param name="record_online_parameters" value="true"/>
+    <param name="flow_diagnostics_topic" value="/aubo_i5/aubo_hw_node/flow_diagnostics"/>
+    <param name="monitor_motion" value="true"/>
+    <param name="metadata/adaptive_jtc_queue_requested" type="bool" value="$(arg adaptive_jtc_queue)"/>
     <param name="camera_info_topic" value="/camera/color/camera_info"/>
+    <param name="chapter5_design" value="$(arg chapter5_design)"/>
+    <param name="trial_id" value="$(arg trial_id)"/>
     <rosparam param="metadata" subst_value="true">{run_id: '$(arg run_id)', scene_id: '$(arg scene_id)', condition: '$(arg condition)', model_path: '$(arg model_path)', calibration_file: '$(arg calibration_file)', queue_config: '$(arg queue_config)'}</rosparam>
+    <param if="$(eval bool(arg('yolo11n_model_path')))" name="metadata/yolo11n_model_path" value="$(arg yolo11n_model_path)"/>
     <rosparam param="hash_files" subst_value="true">['$(arg model_path)', '$(arg calibration_file)', '$(arg task_config)', '$(arg perception_config)', '$(arg queue_config)']</rosparam>
   </node>
 </launch>

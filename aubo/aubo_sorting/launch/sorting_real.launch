@@ -1,5 +1,6 @@
 <?xml version="1.0"?>
 <launch>
+  <arg name="console_prefix" default=""/>
   <!-- 从 Gazebo 切换到实机并复用 ROS master 时，清除遗留的仿真时钟设置。
        所有参数均在节点启动前加载，MoveIt 和相机使用系统时间。 -->
   <param name="/use_sim_time" value="false" type="bool"/>
@@ -22,6 +23,8 @@
   <arg name="nsg_gpu_acceleration" default="true"/>
   <arg name="nsg_time_scale" default="1.0"/>
   <arg name="nsg_compact_trajectory" default="true" doc="Transmit exact quintic segment boundaries"/>
+  <arg name="nsg_bridge_dense_state_budget" default="128" doc="Target states per dense neural-bridge batch; both full edges of one candidate are always checked"/>
+  <arg name="nsg_bridge_candidate_policy" default="original" doc="Neural bridge selection: original, expanded, jerk, rescue, detour, roadmap, quality_roadmap or lazy_roadmap"/>
   <arg name="nsg_dense_record" default="false" doc="Also record the 100 Hz trajectory preview"/>
   <arg name="camera_serial_no" default=""/>
   <arg name="start_camera" default="true"/>
@@ -41,6 +44,8 @@
   <arg name="yolo_config" default="$(find aubo_perception)/config/ultralytics_yolo.yaml"/>
   <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
   <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
+  <arg name="yolo11n_model_path" default=""/>
+  <arg name="initial_detection_model" default="gc_yolo"/>
   <arg name="yolo_engine" default="" doc="TensorRT engine path for YOLO; empty selects PyTorch"/>
   <arg name="yolo_gpu_device" default="0" doc="CUDA device index for TensorRT"/>
   <!-- The supplied real calibration names camera_color_optical_frame. -->
@@ -60,12 +65,16 @@
   <arg name="auto_start" default="false"/>
   <arg name="velocity_scaling" default="0.60"/>
   <arg name="acceleration_scaling" default="0.40"/>
-  <!-- Forward hardware capture through the real sorting scenario wrappers. -->
+  <!-- Forward hardware feedback timeout and capture through sorting scenario wrappers. -->
+  <arg name="feedback_timeout" default="0.2"/>
+  <arg name="adaptive_jtc_queue" default="false"/>
+  <arg name="trajectory_jerk_limit" default=""/>
   <arg name="record_motion" default="false"/>
   <arg name="motion_bag_prefix" default="$(env HOME)/aubo_motion"/>
   <arg name="motion_trace_capacity" default="120000"/>
 
   <include if="$(arg start_robot)" file="$(find aubo_ros_control)/launch/aubo_real_bringup.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="robot_ip" value="$(arg robot_ip)"/>
     <arg name="hybrid_control_enabled" value="$(arg hybrid_control_enabled)"/>
     <arg name="pipeline" value="$(eval 'ompl_nsg' if arg('use_nsg') else 'ompl')"/>
@@ -73,18 +82,23 @@
     <arg name="rviz_config" value="$(arg rviz_config)"/>
     <arg name="robot_xacro" value="$(arg robot_xacro)"/>
     <arg name="robot_srdf" value="$(arg robot_srdf)"/>
+    <arg name="feedback_timeout" value="$(arg feedback_timeout)"/>
+    <arg name="adaptive_jtc_queue" value="$(arg adaptive_jtc_queue)"/>
+    <arg name="trajectory_jerk_limit" value="$(arg trajectory_jerk_limit)"/>
     <arg name="record_motion" value="$(arg record_motion)"/>
     <arg name="motion_bag_prefix" value="$(arg motion_bag_prefix)"/>
     <arg name="motion_trace_capacity" value="$(arg motion_trace_capacity)"/>
   </include>
 
   <group if="$(eval arg('use_nsg') and arg('start_nsg_backend'))">
-    <node pkg="nsg_rrt_minimal" type="nsg_moveit_bridge" name="nsg_moveit_bridge" output="screen"/>
+    <node pkg="nsg_rrt_minimal" type="nsg_moveit_bridge" launch-prefix="$(arg console_prefix)" name="nsg_moveit_bridge" output="screen"/>
     <node pkg="nsg_rrt_minimal" type="moveit_backend.py" name="nsg_moveit_backend" output="screen" clear_params="true">
       <param name="device" value="$(arg nsg_device)"/>
       <env name="NSG_GPU_ACCELERATION" value="$(arg nsg_gpu_acceleration)"/>
       <param name="scene_sampling_seed" value="42"/>
       <param name="binary_cloud_record" value="true"/>
+      <param name="bridge_dense_state_budget" type="int" value="$(arg nsg_bridge_dense_state_budget)"/>
+      <param name="bridge_candidate_policy" type="str" value="$(arg nsg_bridge_candidate_policy)"/>
       <param name="neural_bridge" value="$(arg nsg_gpu_acceleration)"/>
       <param name="velocity_scale" value="1.0"/>
       <param name="acceleration_scale" value="1.0"/>
@@ -108,6 +122,7 @@
     </include>
     <include if="$(eval arg('camera_mount') == 'eye_to_hand')"
              file="$(find aubo_ros_control)/launch/eye_to_hand_camera_real.launch">
+      <arg name="console_prefix" value="$(arg console_prefix)"/>
       <arg name="serial_no" value="$(arg camera_serial_no)"/>
       <arg name="camera_name" value="$(eval arg('camera_namespace').strip('/'))"/>
       <arg name="calibration_file" value="$(arg calibration_file)"/>
@@ -115,10 +130,12 @@
   </group>
 
   <include if="$(arg start_gripper)" file="$(find inspire_gripper)/launch/gripper_control.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="port" value="$(arg gripper_port)"/>
   </include>
 
   <include file="$(find aubo_sorting)/launch/sorting.launch">
+    <arg name="console_prefix" value="$(arg console_prefix)"/>
     <arg name="planner_id" value="$(eval 'NSG-RRT-Connect' if arg('use_nsg') and not arg('planning_service') and not arg('planner_id') else arg('planner_id'))"/>
     <arg name="planning_service" value="$(arg planning_service)"/>
     <arg name="experiment_enabled" value="$(arg experiment_enabled)"/>
@@ -136,6 +153,8 @@
     <arg name="yolo_config" value="$(arg yolo_config)"/>
     <arg name="python" value="$(arg python)"/>
     <arg name="model_path" value="$(arg model_path)"/>
+    <arg name="yolo11n_model_path" value="$(arg yolo11n_model_path)"/>
+    <arg name="initial_detection_model" value="$(arg initial_detection_model)"/>
     <arg name="yolo_engine" value="$(arg yolo_engine)"/>
     <arg name="yolo_gpu_device" value="$(arg yolo_gpu_device)"/>
     <arg name="height_mode" value="$(arg height_mode)"/>

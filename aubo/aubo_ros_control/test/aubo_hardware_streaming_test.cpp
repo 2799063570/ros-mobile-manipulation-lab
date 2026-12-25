@@ -45,6 +45,11 @@ struct AuboHardwareStreamingTestAccess
     static void feed(AuboHardwareInterface& hw) { hw.publishWaypointToRobot(); }
     static void finish(AuboHardwareInterface& hw) { hw.feed_thread_running_.store(false); }
     static void feeding(AuboHardwareInterface& hw) { hw.jtc_feed_started_.store(true); }
+    static void enableAdaptiveQueue(AuboHardwareInterface& hw) { hw.adaptive_jtc_queue_ = true; }
+    static void observeMac(AuboHardwareInterface& hw, int scalars, std::int64_t at_ns)
+    { hw.observeJtcMacDepth(scalars, at_ns); }
+    static std::size_t queueTarget(const AuboHardwareInterface& hw, std::int64_t now_ns)
+    { return hw.jtcQueueTarget(now_ns); }
     static void feedback(AuboHardwareInterface& hw, double q)
     { for (auto& p : hw.joint_position_rt_) p.store(q); }
     static double target(AuboHardwareInterface& hw) { return hw.joint_position_cmd_[0]; }
@@ -154,24 +159,41 @@ public:
     bool inject_partial_watermark{false};
     bool cached_startup_zero{false};
     bool pace_producer{false};
+    bool simulate_adaptive_queue{false};
     int max_requested_when_partial{0};
     int diagnosis_ms{20}, send_ms{20}, max_queries{70};
+    int consume_slip_every{0}; // Add 1 ms periodically to simulate cabinet clock skew.
     std::size_t produced{0}, sent{0};
+    std::size_t queue_observations{0}, queue_depth_sum{0};
     std::size_t minimum_refill_batch{std::numeric_limits<std::size_t>::max()};
 
 private:
-    int now_ms_{0}, next_produced_ms_{5}, next_consumed_ms_{0};
+    int now_ms_{0}, next_produced_ms_{5}, next_consumed_ms_{0}, consumed_ticks_{0};
+    int last_mac_snapshot_ms_{0}, last_mac_scalars_{0};
     void advance(int ms)
     {
         const int end = now_ms_ + ms;
         while (next_produced_ms_ <= end)
         {
+            if (simulate_adaptive_queue && batches > 0)
+            {
+                // The fake cabinet advances without sleeping for its SDK delays.
+                // Publish the same observation age to the real producer clock.
+                Access::observeMac(*this, last_mac_scalars_,
+                    aubo_ros_control::HardwareMotionTrace::ns() -
+                    (next_produced_ms_ - last_mac_snapshot_ms_) * 1000000LL);
+            }
             // A fixed-step producer supplies all stationary samples even when
             // the sender was blocked. Production never grants cabinet capacity.
             if (!pace_producer || canGenerateJtcSample())
             {
                 Access::command(*this, 0.0);
                 ++produced;
+            }
+            if (batches > 0)
+            {
+                ++queue_observations;
+                queue_depth_sum += Access::queued(*this);
             }
             next_produced_ms_ += 5;
         }
@@ -180,6 +202,8 @@ private:
             if (actual == 0) ++starvations;
             else --actual;
             next_consumed_ms_ += 5;
+            if (consume_slip_every > 0 && ++consumed_ticks_ % consume_slip_every == 0)
+                ++next_consumed_ms_;
         }
         now_ms_ = end;
     }
@@ -187,6 +211,7 @@ private:
     {
         ++queries;
         const int snapshot = actual;
+        const int query_start_ms = now_ms_;
         // Conservative mock: the reply describes request-start occupancy.
         advance(inject_slow_query && queries == 20 ? 167 : diagnosis_ms);
         diagnosis = {};
@@ -194,6 +219,8 @@ private:
         if (cached_startup_zero && batches > 0) diagnosis.macTargetPosDataSize = 0;
         if (interrupt && batches >= 3) diagnosis.macDataInterruptWarning = 1;
         if (empty_after_confirmation && batches >= 3) diagnosis.macTargetPosDataSize = 0;
+        last_mac_snapshot_ms_ = query_start_ms;
+        last_mac_scalars_ = diagnosis.macTargetPosDataSize;
         if (queries >= max_queries) Access::finish(*this);
         return fail_diagnosis && batches >= 3 ? -1 : aubo_robot_namespace::InterfaceCallSuccCode;
     }
@@ -477,6 +504,46 @@ TEST(AuboHardwareStreaming, BackpressureStillPreloadsAndSurvivesSlowRpc)
     EXPECT_EQ(hw.starvations, 0);
     EXPECT_EQ(hw.produced, hw.sent + Access::queued(hw));
     EXPECT_LE(Access::queued(hw), 40u);
+}
+
+TEST(AuboHardwareStreaming, AdaptiveQueueRestoresReserveAsTheMacObservationAges)
+{
+    ros::NodeHandle nh("/stream_adaptive_reserve");
+    StreamHardware hw(nh);
+    Access::enableAdaptiveQueue(hw);
+    constexpr std::int64_t observed_ns = 1000000000;
+    EXPECT_EQ(Access::queueTarget(hw, observed_ns), 40u); // No confirmed observation.
+    Access::observeMac(hw, 300, observed_ns);
+    EXPECT_EQ(Access::queueTarget(hw, observed_ns + 20000000), 20u);
+    EXPECT_EQ(Access::queueTarget(hw, observed_ns + 120000000), 28u);
+    EXPECT_EQ(Access::queueTarget(hw, observed_ns + 140000000), 40u);
+    Access::observeMac(hw, 120, observed_ns + 150000000);
+    EXPECT_EQ(Access::queueTarget(hw, observed_ns + 150000000), 40u);
+}
+
+TEST(AuboHardwareStreaming, AdaptiveQueueReducesBacklogAndRetainsSupplyAcrossSlowRpc)
+{
+    ros::NodeHandle nh("/stream_adaptive_slow_rpc");
+    StreamHardware standard(nh), adaptive(nh);
+    Access::enableAdaptiveQueue(adaptive);
+    adaptive.simulate_adaptive_queue = true;
+    for (auto* hw : {&standard, &adaptive})
+    {
+        hw->pace_producer = true;
+        hw->inject_slow_query = true;
+        hw->consume_slip_every = 10;
+        hw->max_queries = 260;
+        Access::feed(*hw);
+        EXPECT_TRUE(hw->isConnected());
+        EXPECT_EQ(hw->first_batch, 50);
+        EXPECT_EQ(hw->starvations, 0);
+        EXPECT_LE(hw->max_actual, 50);
+        EXPECT_GE(hw->minimum_refill_batch, 4u);
+        EXPECT_EQ(hw->produced, hw->sent + Access::queued(*hw));
+        ASSERT_GT(hw->queue_observations, 0u);
+    }
+    EXPECT_LT(static_cast<double>(adaptive.queue_depth_sum) / adaptive.queue_observations,
+              static_cast<double>(standard.queue_depth_sum) / standard.queue_observations);
 }
 
 TEST(AuboHardwareStreaming, SlowerCabinetForTenMinutesBoundsQueueWithoutSkippingSamples)

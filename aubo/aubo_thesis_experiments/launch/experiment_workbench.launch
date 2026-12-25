@@ -1,0 +1,56 @@
+<launch>
+  <!-- 独立启动工作台时默认复用相机。统一入口可同时开启相机和配对规划。 -->
+  <arg name="start_camera" default="false"/>
+  <arg name="start_detection" default="true"/>
+  <arg name="start_paired_planning" default="false"/>
+  <arg name="start_trajectory_auditor" default="true"/>
+  <!-- 相机序列号留空时使用默认设备。复用已启动的相机时核对彩色图像话题。 -->
+  <arg name="camera_serial_no" default=""/>
+  <arg name="image_topic" default="/camera/color/image_raw"/>
+  <!-- 两个模型共用推理环境、设备和输入图像。device 可填 cpu 或 GPU 编号。 -->
+  <arg name="python" default="/home/zlab/anaconda3/envs/yolo/bin/python"/>
+  <arg name="model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/GC-yolo.pt"/>
+  <arg name="yolo11n_model_path" default="/home/zlab/deepL/code/ultralytics-main-modify/weights/yolo11n-obb.pt"/>
+  <arg name="device" default="cpu"/>
+  <!-- 保留低置信度框供离线计算 AP，统计页面的筛选阈值另行设置。 -->
+  <arg name="confidence" default="0.001"/>
+  <!-- 视觉批次和配对规划记录分别保存。 -->
+  <arg name="detection_dir" default="$(env HOME)/aubo_experiments/detection"/>
+  <arg name="planning_dir" default="$(env HOME)/aubo_experiments/planning"/>
+  <arg name="planning_frame" default="base_link"/>
+  <arg name="joint_states" default="/joint_states"/>
+  <arg name="controller" default="/aubo_i5/aubo_i5_controller/follow_joint_trajectory"/>
+  <arg name="execute_action" default="/execute_trajectory"/>
+
+  <include if="$(arg start_camera)" file="$(find aubo_perception)/launch/realsense_d435i.launch">
+    <arg name="serial_no" value="$(arg camera_serial_no)"/>
+    <arg name="enable_pointcloud" value="false"/>
+  </include>
+  <node if="$(arg start_detection)" pkg="aubo_perception" type="ultralytics_yolo_node.py"
+        name="thesis_detection" launch-prefix="$(arg python)" output="screen">
+    <rosparam command="load" file="$(find aubo_perception)/config/ultralytics_yolo.yaml"/>
+    <param name="input_mode" value="compare"/>
+    <param name="model_path" value="$(arg model_path)"/>
+    <param name="yolo11n_model_path" value="$(arg yolo11n_model_path)"/>
+    <param name="device" value="$(arg device)" type="str"/>
+    <param name="confidence" value="$(arg confidence)" type="double"/>
+  </node>
+  <!-- 配对规划依赖 MoveIt 和原生 NSG 后端。等待工位就绪期间仍可进行视觉实验。 -->
+  <include if="$(arg start_paired_planning)" file="$(find aubo_thesis_experiments)/launch/paired_planning.launch">
+    <arg name="native_nsg" value="true"/>
+    <arg name="wait_for_moveit" value="true"/>
+    <arg name="start_trajectory_auditor" value="$(arg start_trajectory_auditor)"/>
+  </include>
+  <!-- 关闭检测时优先显示规划页，工作台可读取历史数据。 -->
+  <node pkg="aubo_thesis_experiments" type="experiment_workbench.py" name="thesis_experiment_workbench"
+        output="screen" required="true">
+    <param name="image_topic" value="$(arg image_topic)"/>
+    <param name="detection_dir" value="$(arg detection_dir)"/>
+    <param name="planning_dir" value="$(arg planning_dir)"/>
+    <param name="planning_frame" value="$(arg planning_frame)"/>
+    <param name="planning_first" value="$(eval not arg('start_detection'))"/>
+    <param name="joint_states" value="$(arg joint_states)"/>
+    <param name="controller" value="$(arg controller)"/>
+    <param name="execute_action" value="$(arg execute_action)"/>
+  </node>
+</launch>

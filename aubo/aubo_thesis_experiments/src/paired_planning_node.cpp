@@ -9,6 +9,8 @@
 
 #include <stdexcept>
 
+#include "wait_for_moveit.hpp"
+
 namespace {
 using planning_request_adapter::PlanningRequestAdapter;
 using planning_request_adapter::PlanningRequestAdapterPtr;
@@ -74,6 +76,9 @@ public:
     const auto model = loader_.getModel();
     if (!model)
       throw std::runtime_error("robot_description unavailable");
+    // Initialize MoveIt's thread-local robot collision geometry before ros::spin()
+    // serves a trial. Each request still reconstructs its supplied full scene.
+    const planning_scene::PlanningScene warm_collision_cache(model);
     pipeline_.reset(new planning_pipeline::PlanningPipeline(
         model, private_, "ompl_interface/OMPLPlanner", std::vector<std::string>{}));
     if (!pipeline_->getPlannerManager())
@@ -93,6 +98,15 @@ public:
     private_.setParam("timing_adapters", adapter_names);
     plan_service_ = nh_.advertiseService("/thesis_experiment/rrt_on_scene", &PairedPlanning::plan, this);
     retime_service_ = nh_.advertiseService("/thesis_experiment/retime_on_scene", &PairedPlanning::retime, this);
+    if (private_.param("native_nsg", false))
+    {
+      nsg_pipeline_.reset(new planning_pipeline::PlanningPipeline(
+          model, private_, "nsg_rrt_minimal/NSGPlanner", std::vector<std::string>{}));
+      if (!nsg_pipeline_->getPlannerManager())
+        throw std::runtime_error("native NSG planning plugin unavailable");
+      nsg_pipeline_->displayComputedMotionPlans(false);
+      nsg_service_ = nh_.advertiseService("/thesis_experiment/nsg_native_on_scene", &PairedPlanning::planNsg, this);
+    }
   }
 
 private:
@@ -117,17 +131,48 @@ private:
       if (motion.planner_id != "RRTConnect" || config == configs.end() ||
           config->second.config.at("type") != "geometric::RRTConnect")
         throw std::runtime_error("explicit RRT-Connect configuration is required");
-      planning_interface::MotionPlanResponse result;
-      const bool solved = pipeline_->generatePlan(sceneFrom(request.scene), motion, result);
-      result.getMessage(output);
-      if (!solved && output.error_code.val == moveit_msgs::MoveItErrorCodes::SUCCESS)
-        output.error_code.val = moveit_msgs::MoveItErrorCodes::PLANNING_FAILED;
+      generate(*pipeline_, request, output);
     }
     catch (const std::exception& error)
     {
       ROS_ERROR_STREAM("Frozen RRT-Connect: " << error.what());
     }
     return true;
+  }
+
+  bool planNsg(aubo_thesis_experiments::PlanOnScene::Request& request,
+               aubo_thesis_experiments::PlanOnScene::Response& response)
+  {
+    auto& output = response.motion_plan_response;
+    output.error_code.val = moveit_msgs::MoveItErrorCodes::PLANNING_FAILED;
+    try
+    {
+      if (request.motion_plan_request.planner_id != "NSG-RRT-Connect")
+        throw std::runtime_error("explicit NSG-RRT-Connect configuration is required");
+      generate(*nsg_pipeline_, request, output);
+    }
+    catch (const std::exception& error)
+    {
+      ROS_ERROR_STREAM("Frozen NSG-RRT-Connect: " << error.what());
+    }
+    return true;
+  }
+
+  void generate(const planning_pipeline::PlanningPipeline& pipeline,
+                const aubo_thesis_experiments::PlanOnScene::Request& request,
+                moveit_msgs::MotionPlanResponse& output)
+  {
+    planning_interface::MotionPlanResponse result;
+    const auto begin = ros::WallTime::now();
+    const auto scene = sceneFrom(request.scene);
+    const auto scene_ready = ros::WallTime::now();
+    const bool solved = pipeline.generatePlan(scene, request.motion_plan_request, result);
+    result.getMessage(output);
+    ROS_DEBUG_NAMED("paired_timing", "%s scene rebuild %.3f s, planning pipeline %.3f s",
+                    request.motion_plan_request.planner_id.c_str(), (scene_ready-begin).toSec(),
+                    (ros::WallTime::now()-scene_ready).toSec());
+    if (!solved && output.error_code.val == moveit_msgs::MoveItErrorCodes::SUCCESS)
+      output.error_code.val = moveit_msgs::MoveItErrorCodes::PLANNING_FAILED;
   }
 
   bool retime(aubo_thesis_experiments::RetimeOnScene::Request& request,
@@ -212,14 +257,16 @@ private:
   robot_model_loader::RobotModelLoader loader_;
   pluginlib::ClassLoader<PlanningRequestAdapter> plugins_;
   std::vector<PlanningRequestAdapterPtr> adapters_;
-  std::unique_ptr<planning_pipeline::PlanningPipeline> pipeline_;
-  ros::ServiceServer plan_service_, retime_service_;
+  std::unique_ptr<planning_pipeline::PlanningPipeline> pipeline_, nsg_pipeline_;
+  ros::ServiceServer plan_service_, retime_service_, nsg_service_;
 };
 }  // namespace
 
 int main(int argc, char** argv)
 {
   ros::init(argc, argv, "paired_planning");
+  if (!aubo_thesis_experiments::waitForMoveIt())
+    return 0;
   try
   {
     PairedPlanning node;
