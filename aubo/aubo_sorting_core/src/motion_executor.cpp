@@ -239,11 +239,9 @@ bool SortingTask::moveToPose(const geometry_msgs::PoseStamped& pose,
       return false;
     }
   }
-  const bool compare = optimize_transfers_ && revalidate_trajectories_ && !nsg &&
-      planning_service_.empty() && (constrain_pregrasp_wrist1 || preplace) &&
-      (saved_pipeline.empty() ? arm_->getDefaultPlanningPipelineId() : saved_pipeline) == "ompl";
+  const bool transfer = !nsg && planning_service_.empty() && (constrain_pregrasp_wrist1 || preplace);
   return planAndExecute(description, constrain_wrist1 ? pregrasp_wrist1_limit_ : 0.0,
-                        compare ? &pose : nullptr) && !stop_requested_.load();
+                        transfer ? &pose : nullptr) && !stop_requested_.load();
 }
 
 bool SortingTask::setSeededIkTarget(const geometry_msgs::PoseStamped& pose,
@@ -311,7 +309,13 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
   // very little. Keep the original as a fallback until a faster plan passes
   // the same full scene audit. Never retry once execution has started.
   const double original_s = original.points.back().time_from_start.toSec();
-  const bool compare = transfer_goal && original_s >= 8.0 && request.goal_constraints.size() == 1 &&
+  // Single-pipeline MoveIt launches expose planning_plugin without a default pipeline ID.
+  const auto selected = arm_->getPlanningPipelineId();
+  const auto pipeline = selected.empty() ? arm_->getDefaultPlanningPipelineId() : selected;
+  const bool ompl = planning_service_.empty() && (pipeline == "ompl" ||
+      (pipeline.empty() && nh_.param<std::string>("/move_group/planning_plugin", "") == "ompl_interface/OMPLPlanner"));
+  const bool compare = transfer_goal && ompl && optimize_transfers_ && revalidate_trajectories_ &&
+      original_s >= 8.0 && request.goal_constraints.size() == 1 &&
       !request.goal_constraints.front().position_constraints.empty() &&
       !request.goal_constraints.front().orientation_constraints.empty();
   moveit::planning_interface::MoveGroupInterface::Plan alternative;
@@ -343,29 +347,46 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
   if (stop_requested_.load() || !ros::ok()) { arm_->clearPoseTargets(); return false; }
   int replans=0;
   if (payload_pending_ || revalidate_trajectories_ || !planning_service_.empty()) {
-    // Only the constrained pre-grasp approach supplies a positive wrist1 limit.
-    // Never reissue an execution, a Cartesian move, or a motion with a possible load.
-    const auto pipeline=arm_->getPlanningPipelineId();
-    const bool can_replan=wrist1_limit>0 && !payload_pending_ && !inspire_load_pending_ &&
-        !grasp_secured_.load() && planning_service_.empty() &&
-        (pipeline.empty() ? arm_->getDefaultPlanningPipelineId() : pipeline)=="ompl";
+    const bool approach = ompl && wrist1_limit>0 && !payload_pending_ &&
+        !inspire_load_pending_ && !grasp_secured_.load();
+    const bool carrying = ompl && transfer_goal && wrist1_limit==0 && payload_pending_ &&
+        request.goal_constraints.size()==1 && !request.goal_constraints.front().position_constraints.empty() &&
+        !request.goal_constraints.front().orientation_constraints.empty() &&
+        use_payload_collision_ && gripper_backend_=="inspire" && inspire_load_pending_ &&
+        grasp_secured_.load() && inspire_initial_opening_>=0;
+    const int limit = approach ? pregrasp_audit_retries_ : carrying ? transfer_audit_retries_ : 0;
+    auto ready = [&](const char* stage) {
+      if (stop_requested_.load() || feedback_fault_.load() || !ros::ok()) return false;
+      return carrying ? verifyInspireGrip(stage) : validateReservedTarget();
+    };
     std::string rejected;
     while (!revalidatePlan(plan,request,replans==0 && prefer_alternative ? &alternative : nullptr,
-                           can_replan && replans<pregrasp_audit_retries_ ? &rejected : nullptr)) {
-      if (!can_replan || replans>=pregrasp_audit_retries_ || rejected.empty() ||
-          stop_requested_.load() || !ros::ok() || !validateReservedTarget()) {
+                           replans<limit ? &rejected : nullptr)) {
+      if (replans>=limit || rejected.empty() || !ready("before_transfer_replan")) {
         arm_->clearPoseTargets();
         return false;
       }
       ++replans;
       ROS_WARN_STREAM(description << " rejected before execution: " << rejected
-                      << ". Replanning " << replans << "/" << pregrasp_audit_retries_);
-      experimentEvent("audit_replan","PREGRASP",rejected,"retry",0,0,0,
+                      << ". Replanning " << replans << "/" << limit);
+      experimentEvent("audit_replan",carrying ? "PREPLACE" : "PREGRASP",rejected,"retry",0,0,0,
           [&](std::ostream& out) { out << ",\"retry\":" << replans; });
       arm_->setStartStateToCurrentState();
       moveit::planning_interface::MoveGroupInterface::Plan replacement;
       const bool ok=runExperimentStage("planning",description,[&]() {
-        return !stop_requested_.load() && ros::ok() &&
+        const auto saved = arm_->getPlannerId();
+        const auto restore = [&](void*) { arm_->setPlannerId(saved); };
+        std::unique_ptr<void, decltype(restore)> guard(carrying ? this : nullptr, restore);
+        if (carrying) {
+          // Use denser OMPL edge checks only for rejected transfers. First try
+          // IK near the measured posture, then allow a different IK branch.
+          arm_->setPlannerId("RRTConnectPayload");
+          const bool seeded = replans==1 && setSeededIkTarget(*transfer_goal,request.path_constraints,0.1);
+          if (!seeded && !arm_->setPoseTarget(*transfer_goal,end_effector_link_)) return false;
+          ROS_INFO_STREAM("Pre-place replan " << replans << " RRTConnectPayload, goal="
+                          << (seeded ? "seeded IK" : "original pose"));
+        }
+        return !stop_requested_.load() && !feedback_fault_.load() && ros::ok() &&
             arm_->plan(replacement)==moveit::planning_interface::MoveItErrorCode::SUCCESS;
       });
       if (!ok || replacement.trajectory_.joint_trajectory.points.empty() ||
@@ -374,12 +395,16 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
         if (!stop_requested_.load()) setFailure("PLANNING_FAILED",description+" replan failed or violated wrist1 limit");
         return false;
       }
-      if (stop_requested_.load() || !ros::ok() || !validateReservedTarget()) {
+      if (!carrying && !ready("after_replan")) {
         arm_->clearPoseTargets();
         return false;
       }
-      // Preserve the original TCP goal and path constraints for the fresh scene audit.
+      // Re-fetch the scene, verify the carried box and audit against the original TCP goal.
       plan=std::move(replacement);
+    }
+    if (carrying && replans && !ready("after_transfer_replan")) {
+      arm_->clearPoseTargets();
+      return false;
     }
   }
   if (compare && replans==0) {
@@ -401,8 +426,14 @@ bool SortingTask::planAndExecuteImpl(const std::string& description, double wris
   const bool executed = runExperimentStage("execution", description, [&]() {
     if (nsg)
       return executeNsg(plan.trajectory_);
+    // Named joint targets and wrist-constrained approaches only. Never retry
+    // a Cartesian descent that fell back to joint planning.
+    if (planning_service_.empty() && (wrist1_limit > 0 ||
+        (request.goal_constraints.size() == 1 && !request.goal_constraints.front().joint_constraints.empty())))
+      rememberGoal(description, request);
     return arm_->execute(plan) == moveit::planning_interface::MoveItErrorCode::SUCCESS;
   });
+  preview_.finish(executed, ros::Time::now());
   if (nsg)
     ROS_INFO("NSG %s: planning %.3f s, trajectory %.3f s, live audit and execution %.3f s (%s)",
              description.c_str(), (execute_started - started).toSec(),
@@ -462,7 +493,7 @@ bool SortingTask::moveNamed(const std::string& target)
 }
 
 bool SortingTask::cartesianToImpl(const geometry_msgs::PoseStamped& target_pose,
-                                   const std::string& description, bool require_complete)
+                                   const std::string& description, bool require_complete, bool released)
 {
   if (stop_requested_.load())
     return false;
@@ -546,8 +577,10 @@ bool SortingTask::cartesianToImpl(const geometry_msgs::PoseStamped& target_pose,
   if (stop_requested_.load() || !ros::ok())
     return false;
   const bool success = runExperimentStage("execution", description, [&]() {
+    if (released) rememberGoal(description, audit_request, &target_pose);
     return arm_->execute(plan) == moveit::planning_interface::MoveItErrorCode::SUCCESS;
   });
+  preview_.finish(success, ros::Time::now());
   arm_->stop();
   if (!success)
     setFailure("EXECUTION_FAILED", "Cartesian path to " + description);
@@ -654,9 +687,12 @@ bool SortingTask::commandInspireGripper(double position, const std::string& cate
     const int motion=status.response.motion_state;
     if (opening && motion==1) {
       inspire_gripper::get_copen actual;
-      if (!inspire_current_open_client_.call(actual) || !std::isfinite(actual.response.curopen) ||
-          actual.response.curopen<0 || actual.response.curopen>1000) break;
+      if (!inspire_current_open_client_.call(actual) || !std::isfinite(actual.response.curopen)) break;
       last_open=actual.response.curopen;
+      if (last_open<0 || last_open>inspire_maximum_+inspire_open_tolerance_) break;
+      // A small overshoot is only valid for a confirmed max stop. Require
+      // both status and independent opening readback near the mechanical limit.
+      if (last_open>1000 && std::abs(status.response.opening-inspire_maximum_)>inspire_open_tolerance_) break;
       if (std::abs(last_open-inspire_maximum_)<=inspire_open_tolerance_) {
         inspire_load_pending_=false;
         grasp_secured_.store(false);

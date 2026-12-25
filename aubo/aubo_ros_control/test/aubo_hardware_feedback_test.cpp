@@ -1,5 +1,6 @@
 #include <aubo_ros_control/aubo_hardware_interface.h>
 #include <gtest/gtest.h>
+#include <aubo_ros_control/stopped_samples.h>
 #include <sensor_msgs/JointState.h>
 
 #include <chrono>
@@ -68,6 +69,15 @@ struct AuboHardwareFeedbackTestAccess
         hardware.motion_trace_.reset();
         return result;
     }
+    static bool stopped(AuboHardwareInterface& hardware, bool accepted, sensor_msgs::JointState& state)
+    {
+        hardware.execution_stop_accepted_.store(accepted);
+        hardware.feedback_poll_connected_ = true;
+        hardware.joint_names_ = {"a","b","c","d","e","f"};
+        const bool ok = hardware.collectStoppedState(state);
+        hardware.feedback_poll_connected_ = false;
+        return ok;
+    }
     static bool startup(AuboHardwareInterface& hardware)
     {
         aubo_robot_namespace::ROBOT_SERVICE_STATE result{};
@@ -83,6 +93,13 @@ public:
     std::vector<std::chrono::steady_clock::time_point> requests; // Read only after join.
     std::atomic<int> mode{0}, calls{0};
     std::atomic<bool> entered{false}, release{false};
+    bool collision{false};
+    int readSafetyDiagnosis(aubo_robot_namespace::RobotDiagnosis& diagnosis) override
+    {
+        diagnosis = {};
+        diagnosis.robotCollision = collision;
+        return aubo_robot_namespace::InterfaceCallSuccCode;
+    }
 private:
     int readFeedbackSnapshot(aubo_robot_namespace::wayPoint_S& point) override
     {
@@ -156,6 +173,49 @@ TEST(AuboHardwareStartup, ReadFailureInvalidToolAndStartupFailureCannotSucceed)
     hardware.startup_result = -1;
     EXPECT_FALSE(Access::startup(hardware));
     EXPECT_EQ(hardware.startup_calls, 1);
+}
+
+TEST(AuboHardwareFeedback, PreviewRequiresAcknowledgedStopAndCannotRefreshController)
+{
+    using Access = aubo_ros_control::AuboHardwareFeedbackTestAccess;
+    ros::NodeHandle nh("/hardware_preview_test");
+    SnapshotHardware hw(nh);
+    Access::prepare(hw, nh);
+    sensor_msgs::JointState state;
+    EXPECT_FALSE(Access::fresh(hw));
+    EXPECT_FALSE(Access::stopped(hw, false, state));
+    hw.collision = true;
+    EXPECT_FALSE(Access::stopped(hw, true, state));
+    EXPECT_EQ(hw.calls.load(), 0);
+    hw.collision = false;
+    hw.mode.store(2);
+    EXPECT_FALSE(Access::stopped(hw, true, state));
+    hw.mode.store(0);
+    ASSERT_TRUE(Access::stopped(hw, true, state));
+    EXPECT_GE(hw.calls.load(), 5);
+    EXPECT_EQ(state.name.size(), 6u);
+    EXPECT_DOUBLE_EQ(state.position.at(0), 0.1);
+    EXPECT_FALSE(hw.isConnected());
+    EXPECT_FALSE(Access::fresh(hw));
+}
+
+TEST(AuboHardwareFeedback, RejectsDriftNonfiniteAndLateReplies)
+{
+    aubo_ros_control::StoppedSamples samples;
+    std::vector<double> q(6);
+    for (int i=0; i<6; ++i) {
+        q[2] += 0.0006;
+        EXPECT_FALSE(samples.observe(i*.04, i*.04+.01, q, .1));
+    }
+    q[2] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(samples.observe(.24, .25, q, .1));
+    q[2] = 0;
+    EXPECT_FALSE(samples.observe(.28, .41, q, .1));
+    EXPECT_FALSE(samples.observe(.42, .43, q, .1));
+    EXPECT_FALSE(samples.observe(.46, .47, q, .1));
+    EXPECT_FALSE(samples.observe(.50, .51, q, .1));
+    EXPECT_TRUE(samples.observe(.54, .55, q, .1));
+    EXPECT_FALSE(samples.observe(.99, 1.01, q, .1));
 }
 
 TEST(AuboHardwareFeedback, PushExtendsDeadlineAndQueriesRemainRateLimited)

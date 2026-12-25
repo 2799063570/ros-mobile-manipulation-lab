@@ -1,0 +1,6 @@
+# An empty model keeps the currently loaded detector.
+string model
+float64 confidence
+---
+bool success
+string message

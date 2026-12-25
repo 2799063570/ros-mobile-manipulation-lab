@@ -383,6 +383,48 @@ roslaunch aubo_sorting eye_to_hand_yolo_sorting_real.launch \
 `/sorting/move_to_observation` 和 `/sorting/start`。实机入口默认速度比例为 0.6、加速度比例为 0.4，
 可通过 `velocity_scaling`、`acceleration_scaling` 覆盖。
 
+### 搬运路径碰撞与夹持确认
+
+`eye_to_hand_can_sorting_real.launch` 及复用它的 YOLO 入口在自行启动控制器、
+连续分拣、非实验且不启用 NSG 时，默认 `transfer_audit_retries:=2`。可设为 0 关闭，最大为 3。
+每次重新规划只针对尚未执行的预放置搬运段。要求 Inspire 已确认夹持，
+MoveIt 中的负载模型与记录一致，且独立检查发现路径中间有碰撞。
+
+正常规划仍使用原配置。重试使用 `RRTConnectPayload`，将 OMPL 的
+`longest_valid_segment_fraction` 从 0.005 调为 0.0005。首次优先从当前姿态求同一目标的逆解，
+如仍有中途碰撞，再用原 TCP 位姿作为目标。每次重新读取夹持状态、场景和关节位置，
+仅当候选路径通过碰撞、限位、约束和原目标检查，且夹持复核通过后才执行。
+日志中可搜索 `Pre-place replan`。起点或终点不合法、负载模型缺失、夹持滑移、
+规划失败或重试次数耗尽时任务停止。执行期间故障不会重放轨迹或自动松爪。
+
+支架碰撞持续出现时，应核对 `camera_stand_config` 中各部件在 `base_link` 下的中心和尺寸。
+默认的 `camera_stand_reference.yaml` 为参考包络。保留碰撞检查并用实测配置验证。
+
+全开时，若独立回读略高于 1000，须同时满足全开状态、状态帧与独立读数都在
+`inspire_open_tolerance` 范围内。闭合时读数超过最大限位仍判为抓取未确认。
+抬升后视觉复核失败时，日志通过 `stale`、`observation_invalid`、`missing_sensor_frame`、
+`wrong_frame` 分别统计过期、上游标记无效、缺少传感器坐标系和目标坐标系不符的帧数。
+
+### 关节反馈超时后的处理
+
+`sorting_real.launch` 同时启动实机控制器和分拣任务时，默认开启 `timeout_replan:=true`。
+适用于 `ros_control` 和 `official` 两种轨迹后端。单独复用已有控制器或使用 hybrid 模式时不启用。
+设置 `timeout_replan:=false` 可跳过预览，保持原来的停机退出行为。
+
+- 硬件看门狗仍按 200 ms 默认阈值锁停。普通 MoveIt 执行超时不会单独触发重规划。
+- 停止喂点并收到柜端停止和退出透传的应答后，驱动检查急停、碰撞及诊断结果。
+  在 1 秒采样窗口内要求至少 4 个连续读数覆盖 100 ms，各轴相对首帧的偏差不超过 0.001 rad。
+  SDK 同步调用自身可能超出采样窗口，迟到的结果会被丢弃。采样不会更新控制器反馈。
+- 断开 SDK 后，硬件节点最多等 3 秒接收预览处理回执。分拣任务用超时发生时的目标、
+  停稳读数和重新取得的 MoveIt 场景尝试一次规划。支持空载命名位、带腕部约束的预抓取
+  和确认释放后的笛卡尔撤离。夹持、抓取下降、负载不明、手动取消或反馈不稳定时跳过。
+- 查看 `[TimeoutPreview]` 日志区分已到位、跳过、规划失败和检查通过。
+  通过检查的路径只发布到 `/sorting/timeout_preview`（`moveit_msgs/DisplayTrajectory`）。
+  该话题随节点退出而消失。预览不下发运动，不增加分拣计数，也不解除锁停。
+
+预览结束后整组进程仍会退出。检查通信、机械臂位置、夹爪负载和现场障碍物，
+按现场恢复规程确认后再重新启动。新任务需要重新测量和规划。
+
 桌面上用于接收物体的开口盒可以作为 MoveIt 障碍物加入：
 
 ```bash

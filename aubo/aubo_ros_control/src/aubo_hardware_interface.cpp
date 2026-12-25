@@ -13,7 +13,8 @@
 
 #include "aubo_ros_control/aubo_hardware_interface.h"
 #include "aubo_ros_control/motion_hold_fence.h"
-#include <sensor_msgs/JointState.h>
+#include <aubo_ros_control/stopped_samples.h>
+#include <std_msgs/Time.h>
 #include <diagnostic_msgs/DiagnosticStatus.h>
 #include <diagnostic_msgs/KeyValue.h>
 
@@ -212,6 +213,13 @@ bool AuboHardwareInterface::init()
         return false;
 
     raw_joint_state_pub_ = nh_.advertise<sensor_msgs::JointState>("raw_joint_states", 1);
+    if (nh_.param("timeout_replan", false) && enable_motion_control_ && !hybrid_control_enabled_ &&
+        use_realtime_feedback_ && !ros::Time::isSimTime())
+    {
+        timeout_state_pub_ = nh_.advertise<sensor_msgs::JointState>("timeout_state", 2);
+        timeout_ack_sub_ = nh_.subscribe<std_msgs::Time>("timeout_preview_done", 1,
+            [this](const std_msgs::Time::ConstPtr& ack) { timeout_ack_ns_.store(ack->data.toNSec()); });
+    }
     flow_diagnostics_pub_ = nh_.advertise<diagnostic_msgs::DiagnosticArray>(
         "flow_diagnostics", 10);
     nh_.param<std::string>("motion_trace_prefix", motion_trace_prefix_, "");
@@ -598,6 +606,38 @@ void AuboHardwareInterface::write(const ros::Time& time,
 // shutdown()
 // =============================================================================
 
+bool AuboHardwareInterface::collectStoppedState(sensor_msgs::JointState& sample)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto begin = Clock::now();
+    auto elapsed = [&]() { return std::chrono::duration<double>(Clock::now() - begin).count(); };
+    const auto healthy = [&]() {
+        RobotDiagnosis diagnosis{};
+        return !emergency_stopped_.load() && !protective_stopped_.load() && !diagnosis_failed_.load() &&
+            readSafetyDiagnosis(diagnosis) == InterfaceCallSuccCode &&
+            !diagnosis.softEmergency && !diagnosis.remoteEmergency && !diagnosis.robotCollision;
+    };
+    if (!execution_stop_accepted_.load() || !feedback_poll_connected_ || !healthy())
+        return false;
+
+    StoppedSamples samples;
+    const double freshness = std::min(0.1, feedback_timeout_s_);
+    sample.name = joint_names_;
+    while (ros::ok() && elapsed() < 1.0)
+    {
+        wayPoint_S point{};
+        const double requested = elapsed();
+        sample.header.stamp = ros::Time::now();
+        if (readFeedbackSnapshot(point) != InterfaceCallSuccCode)
+            return false;
+        sample.position.assign(point.jointpos, point.jointpos + NUM_JOINTS);
+        if (samples.observe(requested, elapsed(), sample.position, freshness))
+            return healthy() && elapsed() <= 1.0 && elapsed() - requested <= freshness;
+        ros::WallDuration(0.035).sleep();
+    }
+    return false;
+}
+
 void AuboHardwareInterface::shutdown()
 {
     if (shutdown_started_.exchange(true))
@@ -628,6 +668,16 @@ void AuboHardwareInterface::shutdown()
             ROS_INFO("[AuboHW] 柜端已应答停止和退出透传；禁止自动续跑");
     }
 
+    // An empty message freezes the interrupted goal. A second message on the same
+    // ordered connection is sent only for a confirmed stop and stable new readings.
+    const bool preview = ros::ok() && feedback_timeout_ns_.load() && real_robot_exist_ &&
+        timeout_state_pub_ && timeout_state_pub_.getNumSubscribers() > 0;
+    sensor_msgs::JointState stopped;
+    if (preview)
+    {
+        stopped.header.stamp.fromNSec(feedback_timeout_ns_.load());
+        timeout_state_pub_.publish(stopped);
+    }
     if (feedback_poll_thread_.joinable())
         feedback_poll_thread_.join();
     if (feedback_callback_registered_)
@@ -635,6 +685,10 @@ void AuboHardwareInterface::shutdown()
         robot_send_service_.robotServiceRegisterRealTimeRoadPointCallback(nullptr, nullptr);
         feedback_callback_registered_ = false;
     }
+
+    const bool stable = preview && ros::ok() && collectStoppedState(stopped);
+    if (preview && !stable)
+        ROS_WARN("[AuboHW] 停止应答、诊断或停稳反馈不满足条件，跳过超时重规划");
 
     // 注销 SDK 连接（独立反馈查询连接仅在实时反馈模式下登录）。
     robot_send_service_.robotServiceLogout();
@@ -647,6 +701,18 @@ void AuboHardwareInterface::shutdown()
     }
     controller_connected_flag_.store(false);
     ROS_INFO("[AuboHW] SDK 连接已关闭；停止是否获确认见前述日志。");
+    if (stable && ros::ok() && timeout_state_pub_.getNumSubscribers())
+    {
+        // Keep the motion lease until the planning-only consumer is done. No SDK
+        // connection, controller loop or command publisher is restarted.
+        timeout_state_pub_.publish(stopped);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (ros::ok() && timeout_ack_ns_.load() != stopped.header.stamp.toNSec() &&
+               std::chrono::steady_clock::now() < deadline && timeout_state_pub_.getNumSubscribers())
+            ros::WallDuration(0.01).sleep();
+        if (ros::ok() && timeout_ack_ns_.load() != stopped.header.stamp.toNSec())
+            ROS_WARN("[AuboHW] 未收到重规划结果确认，保持锁停并退出");
+    }
     motion_lease_.release();
     // The controller manager owned by main must outlive its switch RPC.
     if (controller_switch_result_.valid())
@@ -1092,7 +1158,8 @@ bool AuboHardwareInterface::motionFeedbackFresh()
         updateAtomicMax(feedback_age_max_ms_, age * 1000.0);
     if (age >= 0.0 && age <= feedback_timeout_s_)
         return true;
-    if (!feedback_timeout_latched_.exchange(true))
+    std::uint64_t unset = 0;
+    if (feedback_timeout_ns_.compare_exchange_strong(unset, ros::Time::now().toNSec()))
         ROS_ERROR("[AuboHW] 有效关节反馈年龄 %.1f ms 超过 %.1f ms；已锁定停止，SDK 返回或旧推送不续期 "
                   "source=%s query_failures=%llu",
                   age * 1000.0, feedback_timeout_s_ * 1000.0,
@@ -1164,6 +1231,7 @@ void AuboHardwareInterface::timerCallback(const ros::TimerEvent& /*e*/)
     }
     else if (ret != InterfaceCallSuccCode)
     {
+        diagnosis_failed_.store(true);
         ROS_ERROR("[AuboHW] 读取安全诊断失败，错误码: %d；已锁定停止", ret);
         controller_connected_flag_.store(false);
         feed_thread_running_.store(false);
@@ -1356,7 +1424,7 @@ void AuboHardwareInterface::publishWaypointToRobot()
         }
         add("feedback_timeout_ms", std::to_string(feedback_timeout_s_ * 1000.0));
         add("feedback_age_max_ms", std::to_string(feedback_age_max_ms_.exchange(0.0)));
-        add("feedback_timeout_latched", feedback_timeout_latched_.load() ? "true" : "false");
+        add("feedback_timeout_latched", feedback_timeout_ns_.load() ? "true" : "false");
         add("feedback_ignored_push_samples_total", std::to_string(ignored_push_samples_.load()));
         add("feedback_query_failures_total", std::to_string(feedback_query_failures_.load()));
         add("feedback_query_max_ms", std::to_string(feedback_query_max_ms_.exchange(0.0)));

@@ -2,6 +2,7 @@
 #include <NvInfer.h>
 #include <cuda_runtime_api.h>
 #include <aubo_perception/YoloDetectionArray.h>
+#include <aubo_perception/ConfigureDetection.h>
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/imgproc.hpp>
 #include <ros/ros.h>
@@ -203,6 +204,9 @@ public:
         std::any_of(class_names_.begin(), class_names_.end(), [](const std::string &name) { return name.empty(); })) {
       throw std::invalid_argument("class_names must contain one nonempty name per engine class, in training order");
     }
+    params.setParam("image_size", model_->image_size());
+    if (params.param("online_detection", false))
+      settings_ = params.advertiseService("configure_detection", &ObbNode::configure, this);
     publisher_ = node_.advertise<aubo_perception::YoloDetectionArray>(detections_topic, 1);
     if (publish_annotated) {
       annotated_ = node_.advertise<sensor_msgs::Image>(annotated_topic, 1);
@@ -212,6 +216,19 @@ public:
   }
 
 private:
+  bool configure(aubo_perception::ConfigureDetection::Request& req,
+                 aubo_perception::ConfigureDetection::Response& res) {
+    // The TensorRT input shape is fixed by the engine. Only the threshold changes.
+    res.success = req.model.empty() && req.confidence >= 0 && req.confidence <= 1;
+    if (res.success) {
+      conf_ = static_cast<float>(req.confidence);
+      ros::NodeHandle("~").setParam("confidence", req.confidence);
+    } else {
+      res.message = "TensorRT requires a fixed model and confidence in [0,1]";
+    }
+    return true;
+  }
+
   void on_image(const sensor_msgs::ImageConstPtr &message) {
     const auto now = ros::SteadyTime::now();
     if (!last_inference_.isZero() && (now - last_inference_).toSec() < minimum_interval_) {
@@ -262,6 +279,7 @@ private:
   std::unique_ptr<Model> model_;
   ros::Publisher publisher_, annotated_;
   ros::Subscriber subscriber_;
+  ros::ServiceServer settings_;
   std::vector<std::string> class_names_;
   ros::SteadyTime last_inference_;
   double minimum_interval_{};

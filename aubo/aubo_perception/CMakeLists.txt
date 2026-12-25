@@ -24,7 +24,7 @@ add_message_files(FILES
   YoloDetection.msg
   YoloDetectionArray.msg
 )
-add_service_files(FILES CompareDetections.srv SetDetectionModel.srv)
+add_service_files(FILES CompareDetections.srv SetDetectionModel.srv ConfigureDetection.srv)
 generate_messages(DEPENDENCIES geometry_msgs sensor_msgs std_msgs)
 
 catkin_package(

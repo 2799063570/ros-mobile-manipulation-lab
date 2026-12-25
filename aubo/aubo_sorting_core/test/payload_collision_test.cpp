@@ -121,6 +121,7 @@ TEST(Payload, MoveItChecksCarriedVolumeAndRemovesOnlyOurBox) {
   const auto audit=auditTrajectory(frozen,start,trajectory,"arm",0.01);
   EXPECT_FALSE(audit.valid);
   EXPECT_EQ(0,audit.segment);
+  EXPECT_FALSE(audit.interior_collision);
   EXPECT_FALSE(audit.retryable_path); // gap from actual state to first waypoint
   EXPECT_NE(std::string::npos,audit.reason.find("bin_wall"));
   EXPECT_NE(std::string::npos,audit.reason.find(payload::ID));
@@ -130,6 +131,7 @@ TEST(Payload, MoveItChecksCarriedVolumeAndRemovesOnlyOurBox) {
   const auto interior=auditTrajectory(frozen,start,path,"arm",0.01);
   EXPECT_FALSE(interior.valid);
   EXPECT_TRUE(interior.retryable_path);
+  EXPECT_TRUE(interior.interior_collision);
   EXPECT_EQ(1,interior.segment);
   EXPECT_NE(std::string::npos,interior.reason.find("sample="));
   state.setVariablePosition("slide",0.25);
@@ -153,6 +155,7 @@ TEST(Payload, MoveItChecksCarriedVolumeAndRemovesOnlyOurBox) {
   const auto constrained=auditTrajectory(scene,start,path,"arm",.01,constraint);
   EXPECT_FALSE(constrained.valid);
   EXPECT_TRUE(constrained.retryable_path);
+  EXPECT_FALSE(constrained.interior_collision);
   EXPECT_NE(std::string::npos,constrained.reason.find("path constraint slide="));
   path.joint_trajectory.points.back().positions={.255};
   const auto endpoint=auditTrajectory(scene,start,path,"arm",.01,constraint);

@@ -59,10 +59,54 @@ class PipelineTest(TestCase):
         self.assertTrue(all(abs(p.z-.14)<1e-6 for p in result.objects[0].footprint.points))
         node.target_pose_publisher.publish.assert_not_called()
 
+    def test_detector_and_geometry_accept_threshold_together(self):
+        node = self.node()
+        node._settings_service='/test/configure_detection'
+        request = module.ConfigureDetection._request_class(model='', confidence=.95)
+        with patch.object(rospy,'ServiceProxy') as proxy, patch.object(rospy,'set_param'), \
+                patch.object(rospy.Time,'now',return_value=rospy.Time(9)):
+            proxy.return_value.return_value = module.ConfigureDetectionResponse(False, 'unavailable')
+            self.assertFalse(node._configure_detection(request).success)
+            self.assertEqual(node.minimum_probability,.5)
+            proxy.return_value.return_value = module.ConfigureDetectionResponse(True, 'ok')
+            self.assertTrue(node._configure_detection(request).success)
+            self.assertEqual(node.minimum_probability,.95)
+            self.send(node)
+            result=node.detections_publisher.publish.call_args[0][0]
+            self.assertEqual([d.class_name for d in result.objects], ['blue'])
+            node._vision_epoch=rospy.Time(10)
+            self.send(node)
+            self.assertEqual(node.detections_publisher.publish.call_count,1)
+
     def test_bad_surface_never_falls_back_in_depth_mode(self):
         node = self.node()
         self.send(node, depth=.9)  # 桌面，不能当作 4 cm 物体的顶面
         self.assertEqual(node.detections_publisher.publish.call_args[0][0].objects, [])
+
+    def test_depth_hole_on_other_class_is_diagnosed_without_clearing_frame(self):
+        node = self.node()
+        depth = np.full((100, 100), .86, np.float32)
+        depth[:, 55:] = 0.
+        boxes = YoloDetectionArray()
+        boxes.header.stamp = rospy.Time(10)
+        for label, x in [('can', 25), ('box', 75)]:
+            box = YoloDetection()
+            box.class_name, box.confidence = label, .9
+            box.center_x, box.center_y = x, 50
+            box.width, box.height, box.orientation_valid = 20, 10, True
+            boxes.detections.append(box)
+        image = node.bridge.cv2_to_imgmsg(depth, '32FC1')
+        image.header.stamp = boxes.header.stamp
+        node._depth_callback(image)
+        with patch.object(rospy, 'logwarn_throttle') as warn:
+            node._boxes_callback(boxes)
+        result = node.detections_publisher.publish.call_args[0][0]
+        self.assertFalse(result.observation_valid)
+        self.assertEqual([item.class_name for item in result.objects], ['can'])
+        _, fmt, *args = warn.call_args[0]
+        message = fmt % tuple(args)
+        self.assertIn('insufficient_depth class=box', message)
+        self.assertIn('valid=0/', message)
 
     def test_three_classes_use_their_own_measured_height_in_one_depth_frame(self):
         node = self.node(height_source='depth')

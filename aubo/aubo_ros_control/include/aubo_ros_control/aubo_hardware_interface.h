@@ -42,6 +42,7 @@
 #include <cmath>
 
 #include <ros/ros.h>
+#include <sensor_msgs/JointState.h>
 #include <diagnostic_msgs/DiagnosticArray.h>
 
 // ros_control
@@ -279,6 +280,11 @@ private:
     // Only new successful SDK reads are published here; ros_control's regular
     // joint_state_controller can republish its cached state with newer stamps.
     ros::Publisher raw_joint_state_pub_;
+    bool collectStoppedState(sensor_msgs::JointState& sample);
+    ros::Publisher timeout_state_pub_;
+    ros::Subscriber timeout_ack_sub_;
+    std::atomic<std::uint64_t> timeout_ack_ns_{0};
+    std::atomic<bool> diagnosis_failed_{false};
     ros::Publisher flow_diagnostics_pub_;
     bool use_realtime_feedback_{false}, feedback_callback_registered_{false};
     std::atomic<bool> accept_feedback_callbacks_{false};
@@ -352,7 +358,7 @@ private:
     moodycamel::ReaderWriterQueue<QueuedCommand> ros_motion_queue_;
     double max_command_queue_duration_s_{1.0};
     std::atomic<bool> command_queue_limit_exceeded_{false};
-    std::atomic<bool> feedback_timeout_latched_{false};
+    std::atomic<std::uint64_t> feedback_timeout_ns_{0};
     std::atomic<std::uint64_t> motion_queue_full_count_{0};
     std::atomic<double> controller_loop_period_max_ms_{0.0};
     std::atomic<double> command_velocity_max_{0.0};

@@ -22,6 +22,7 @@ bool SortingTask::verifyPickSite(const aubo_perception::DetectedObject& detected
   const double surface=original.z+0.5*detected.object_height;
   int matches=0, clear=0, frames=0;
   int invalid_frames=0, uncertain_frames=0, matched_frames=0, best_clear=0;
+  int stale=0, invalid_observation=0, no_sensor=0, wrong_frame=0;
   while (wallSleep(.02,stop_requested_) && ros::WallTime::now()<deadline) {
     aubo_perception::DetectedObjectArrayConstPtr frame;
     {
@@ -32,8 +33,14 @@ bool SortingTask::verifyPickSite(const aubo_perception::DetectedObject& detected
     const auto now=ros::Time::now();
     if (frame->header.stamp>now) continue;
     last=frame->header.stamp;
-    if ((now-last).toSec()>queue_frame_max_age_ || !frame->observation_valid ||
-        frame->sensor_frame.empty() || frame->header.frame_id!=target_frame_) {
+    // Attribute each rejected frame to its first failing condition.
+    const bool expired=(now-last).toSec()>queue_frame_max_age_;
+    if (expired || !frame->observation_valid || frame->sensor_frame.empty() ||
+        frame->header.frame_id!=target_frame_) {
+      if (expired) ++stale;
+      else if (!frame->observation_valid) ++invalid_observation;
+      else if (frame->sensor_frame.empty()) ++no_sensor;
+      else ++wrong_frame;
       ++invalid_frames;
       clear=matches=0;
       continue;
@@ -67,6 +74,8 @@ bool SortingTask::verifyPickSite(const aubo_perception::DetectedObject& detected
       [&](std::ostream& out) {
         out << ",\"frames\":" << frames << ",\"consecutive_matches\":" << matches
             << ",\"invalid_frames\":" << invalid_frames << ",\"uncertain_frames\":" << uncertain_frames
+            << ",\"stale\":" << stale << ",\"observation_invalid\":" << invalid_observation
+            << ",\"missing_sensor_frame\":" << no_sensor << ",\"wrong_frame\":" << wrong_frame
             << ",\"matched_frames\":" << matched_frames << ",\"best_clear\":" << best_clear
             << ",\"consecutive_clear\":" << clear << ",\"surface_z\":" << surface;
       });
@@ -75,7 +84,9 @@ bool SortingTask::verifyPickSite(const aubo_perception::DetectedObject& detected
   detail << (matches>=2 ? "抬升后连续两帧在原位检测到同类同高度目标" :
                           "抬升后视觉复核超时，缺少连续有效观测")
          << " | valid=" << frames << " invalid=" << invalid_frames << " uncertain=" << uncertain_frames
-         << " matches=" << matched_frames << " best_clear=" << best_clear << "/3";
+         << " matches=" << matched_frames << " best_clear=" << best_clear << "/3"
+         << " stale=" << stale << " observation_invalid=" << invalid_observation
+         << " missing_sensor_frame=" << no_sensor << " wrong_frame=" << wrong_frame;
   setFailure("GRASP_UNCONFIRMED",detail.str());
   return false;
 }
@@ -283,7 +294,7 @@ bool SortingTask::pickAndPlaceImpl(const aubo_perception::DetectedObject& detect
       !wallSleep(0.5, stop_requested_))
     return false;
   publishProgress("RETREAT", category);
-  completed = cartesianTo(makePose(place_x, place_y, preplace_z), category + " retreat");
+  completed = cartesianTo(makePose(place_x, place_y, preplace_z), category + " retreat", false, /*released=*/true);
   if (completed)
   {
     completion_counts_.completed(category);

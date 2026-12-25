@@ -15,6 +15,56 @@ def resolve(name='sorting_real.launch', *args):
 
 
 class RealLaunchTest(unittest.TestCase):
+    def test_camera_and_detector_online_settings(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from aubo_perception.camera_profile import save_profile
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'ROS_HOME':folder}):
+            save_profile('1280x720')
+            for args, dims in [((), (1280,720,1280,720)),
+                               (('camera_resolution:=1920x1080',), (1920,1080,1280,720))]:
+                params=resolve('eye_to_hand_can_sorting_real.launch', *args).params
+                self.assertEqual(tuple(params['/camera/realsense2_camera/'+k].value for k in
+                     ('color_width','color_height','depth_width','depth_height')), dims)
+                self.assertTrue(params['/ultralytics_yolo/follow_camera'].value)
+                self.assertTrue(params['/color_sorting_task/online_detection'].value)
+                self.assertEqual(params['/color_sorting_task/sorting_confidence'].value,.6)
+                self.assertEqual(params['/grasp_geometry/detector_settings_service'].value,
+                                 '/ultralytics_yolo/configure_detection')
+            fixed=resolve('eye_to_hand_can_sorting_real.launch','yolo_engine:=demo.engine').params
+            self.assertEqual(fixed['/grasp_geometry/detector_settings_service'].value,
+                             '/tensorrt_yolo/configure_detection')
+            self.assertNotIn('/ultralytics_yolo/follow_camera',fixed)
+
+    def test_payload_retries_use_distinct_planner_and_leave_normal_sampling_alone(self):
+        launch='eye_to_hand_can_sorting_real.launch'
+        retries='/color_sorting_task/transfer_audit_retries'
+        params=resolve(launch).params
+        self.assertEqual(params[retries].value, 2)
+        self.assertEqual(params['/move_group/planning_plugin'].value, 'ompl_interface/OMPLPlanner')
+        self.assertIn('RRTConnectPayload', params['/move_group/aubo_i5/planner_configs'].value)
+        self.assertEqual(params['/move_group/aubo_i5/longest_valid_segment_fraction'].value, .005)
+        self.assertEqual(params['/move_group/planner_configs/RRTConnectPayload/longest_valid_segment_fraction'].value, .0005)
+        for option in ('experiment_enabled:=true', 'continuous_sorting:=false', 'start_robot:=false', 'transfer_audit_retries:=0'):
+            self.assertEqual(resolve(launch,option).params[retries].value, 0)
+
+    def test_feedback_timeout_preview(self):
+        keys = ['/aubo_i5/aubo_hw_node/timeout_replan', '/color_sorting_task/timeout_replan']
+        for backend in ('ros_control', 'official'):
+            graph = resolve('eye_to_hand_yolo_sorting_real.launch', 'arm_backend:='+backend)
+            self.assertTrue(all(graph.params[k].value is True for k in keys))
+            hardware = [n for n in graph.nodes if n.name == 'aubo_hw_node']
+            self.assertEqual(len(hardware), 1)
+            self.assertTrue(hardware[0].required)
+            self.assertFalse(hardware[0].respawn)
+            self.assertEqual(graph.params['/aubo_i5/aubo_hw_node/feedback_timeout'].value, .2)
+        disabled = resolve('eye_to_hand_yolo_sorting_real.launch', 'timeout_replan:=false')
+        self.assertTrue(all(disabled.params[k].value is False for k in keys))
+        for flag in ('start_robot:=false', 'start_task:=false'):
+            graph = resolve('sorting_real.launch', flag)
+            self.assertFalse(any(k in graph.params for k in keys))
+
     def test_external_yolo_continuously_sorts_the_real_cell(self):
         config = resolve('eye_to_hand_yolo_sorting_real.launch')
         params = {key: value.value for key, value in config.params.items()}

@@ -35,6 +35,49 @@ class PanelTest(unittest.TestCase):
                     rows=[], config={'velocity_scaling': .1, 'acceleration_scaling': .1},
                     image_at=0, hardware_at=0, cell={})
 
+    def test_online_grip_settings_and_persistent_camera_profile(self):
+        from aubo_perception.camera_profile import read_profile
+        data = self.data()
+        data.update(detector_settings_available=True, yolo_size=640,
+                    cell=dict(gripper_backend='inspire', continuous_sorting=True, online_detection=True,
+                              camera_resolution='saved', payload_touch_links=['left','right'], height_mode='depth',
+                              inspire_open_tolerance=5))
+        data['config'].update(sorting_confidence=.60, inspire_min_closure=50, use_payload_collision=True)
+        requests = []
+        self.widget.parameters_requested.connect(requests.append)
+        self.widget.render(data)
+        self.assertTrue(self.widget.payload_checkbox.isChecked())
+        closure = self.widget.editors['inspire_min_closure']
+        self.assertEqual((closure.minimum(), closure.maximum()), (6, 994))
+        self.widget.payload_checkbox.click()
+        self.widget.editors['sorting_confidence'].setValue(.72)
+        self.widget.editors['inspire_min_closure'].setValue(80)
+        self.widget.apply_button.click()
+        self.assertIs(requests[-1]['use_payload_collision'], False)
+        self.assertEqual(requests[-1]['sorting_confidence'], .72)
+        self.assertEqual(requests[-1]['inspire_min_closure'], 80)
+        self.widget.configuration(data['config'], force=True)
+        self.assertTrue(self.widget.payload_checkbox.isChecked())
+        self.assertEqual(self.widget.editors['sorting_confidence'].value(), .60)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {'ROS_HOME':folder}):
+            self.widget.resolution_combo.setCurrentIndex(self.widget.resolution_combo.findData('1280x720'))
+            self.widget.save_resolution.click()
+            self.assertEqual(read_profile(), '1280x720')
+            self.assertEqual(len(requests),1)
+        data.update(state='PICKING')
+        data['config']['use_payload_collision'] = False
+        self.widget.render(data)
+        self.assertFalse(self.widget.payload_warning.isHidden())
+        self.assertFalse(self.widget.payload_checkbox.isEnabled())
+        self.assertFalse(self.widget.editors['inspire_min_closure'].isEnabled())
+        data.update(state='READY',detector_settings_available=False)
+        data['config']['use_payload_collision'] = True
+        data['cell']['camera_resolution'] = 'external'
+        self.widget.render(data)
+        self.assertTrue(self.widget.payload_warning.isHidden())
+        self.assertFalse(self.widget.save_resolution.isEnabled())
+        self.assertFalse(self.widget.editors['sorting_confidence'].isEnabled())
+
     def test_panel_owns_and_reaps_review_windows(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch('aubo_sorting_rqt.plugin.RosBridge') as bridge:

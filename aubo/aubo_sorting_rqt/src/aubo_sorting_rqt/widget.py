@@ -6,7 +6,7 @@ import time
 from python_qt_binding.QtCore import Qt, Signal, QRectF
 from python_qt_binding.QtGui import QColor, QPainter, QPen
 from python_qt_binding.QtWidgets import (
-    QAbstractItemView, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
     QVBoxLayout, QWidget,
@@ -14,6 +14,7 @@ from python_qt_binding.QtWidgets import (
 
 from .model import ACTIONS, IDLE_STATES, PARAMETERS, PLANNER_PARAMETERS, PHASES, QUEUE_STATES, STATES, available_actions, process_step, state_code
 from .model import DETECTION_MODELS
+from aubo_perception.camera_profile import PROFILES, read_profile, save_profile
 
 COLORS = {'bottle': '#059669', 'can': '#0284c7', 'box': '#b45309'}
 
@@ -182,6 +183,11 @@ class SortingWidget(QWidget):
         root.addWidget(self.notice)
         self.health = QLabel('相机：等待  ·  机械臂反馈：等待')
         root.addWidget(self.health)
+        self.payload_warning = QLabel('负载碰撞盒已关闭，搬运规划不会检查手持物与周围障碍物的碰撞。')
+        self.payload_warning.setStyleSheet('color: #963d07; background: #fff0d9; padding: 5px;')
+        self.payload_warning.setWordWrap(True)
+        self.payload_warning.hide()
+        root.addWidget(self.payload_warning)
         self.tabs = QTabWidget()
         root.addWidget(self.tabs, 1)
         self._overview()
@@ -252,7 +258,7 @@ class SortingWidget(QWidget):
     def _parameters(self):
         page = QWidget()
         layout = QVBoxLayout(page)
-        note = QLabel('在空闲、就绪或停止后应用。执行中的任务保持当前参数；以下“实际值”以服务器返回结果为准。')
+        note = QLabel('空闲时可应用在线参数。最小闭合行程用于确认夹指收拢量，调整它不会增加夹紧力。')
         note.setWordWrap(True)
         layout.addWidget(note)
         algorithms = QGroupBox('检测与规划算法')
@@ -281,14 +287,59 @@ class SortingWidget(QWidget):
         self.pipeline_combo.currentIndexChanged.connect(self._pipeline_changed)
         self.planner_combo.currentIndexChanged.connect(self._mark_dirty)
         self._fill_planners('', '')
-        layout.addWidget(algorithms)
+        self.planner_actual.setWordWrap(True)
+        for combo in (self.pipeline_combo, self.planner_combo):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
         parameter_body = QWidget()
-        grid = QGridLayout(parameter_body)
+        body = QHBoxLayout(parameter_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        options = QVBoxLayout()
+        body.addLayout(options, 4)
+        options.addWidget(algorithms)
+        self.camera_options = QGroupBox('相机采集与 YOLO 输入')
+        camera = QGridLayout(self.camera_options)
+        self.input_actual = QLabel('等待相机图像')
+        self.resolution_combo = QComboBox()
+        for name, (w,h,dw,dh) in PROFILES.items():
+            self.resolution_combo.addItem(f'彩色 {w} × {h}   ·   深度 {dw} × {dh}', name)
+        self.resolution_combo.setCurrentIndex(self.resolution_combo.findData(read_profile()))
+        self.save_resolution = QPushButton('保存下次启动分辨率')
+        self.save_resolution.clicked.connect(self._save_resolution)
+        self.resolution_note = QLabel('重启采集后生效。PyTorch 跟随彩色图像长边，TensorRT 使用引擎固定尺寸。')
+        self.resolution_note.setWordWrap(True)
+        camera.addWidget(QLabel('当前输入'), 0, 0)
+        camera.addWidget(self.input_actual, 0, 1, 1, 2)
+        camera.addWidget(QLabel('下次启动'), 1, 0)
+        camera.addWidget(self.resolution_combo, 1, 1)
+        self.input_actual.setWordWrap(True)
+        camera.addWidget(self.save_resolution, 2, 1)
+        camera.addWidget(self.resolution_note, 3, 0, 1, 3)
+        camera.setColumnStretch(1, 1)
+        self.camera_options.hide()
+        options.addWidget(self.camera_options)
+        options.addStretch()
+        controls = QGroupBox('抓取与分拣参数')
+        grid = QGridLayout(controls)
+        grid.setColumnStretch(1, 1)
+        body.addWidget(controls, 5)
         grid.addWidget(QLabel('参数'), 0, 0)
         grid.addWidget(QLabel('编辑值'), 0, 1)
         grid.addWidget(QLabel('服务器实际值'), 0, 2)
         self.editors, self.actual = {}, {}
-        for index, (key, label, low, high, step, decimals) in enumerate(PARAMETERS, 1):
+        self.payload_checkbox = QCheckBox('检查手持物碰撞')
+        self.payload_checkbox.setEnabled(False)
+        self.payload_checkbox.toggled.connect(self._mark_dirty)
+        self.payload_checkbox.toggled.connect(self._payload_note)
+        self.actual['use_payload_collision'] = QLabel('尚未连接')
+        grid.addWidget(QLabel('MoveIt 负载碰撞盒'), 1, 0)
+        grid.addWidget(self.payload_checkbox, 1, 1)
+        grid.addWidget(self.actual['use_payload_collision'], 1, 2)
+        self.payload_note = QLabel()
+        self.payload_note.setWordWrap(True)
+        self.payload_note.setStyleSheet('color: #9a440e;')
+        grid.addWidget(self.payload_note, 2, 0, 1, 3)
+        for index, (key, label, low, high, step, decimals) in enumerate(PARAMETERS, 3):
             editor = QSpinBox() if decimals == 0 else QDoubleSpinBox()
             editor.setRange(low, high)
             editor.setSingleStep(step)
@@ -297,7 +348,11 @@ class SortingWidget(QWidget):
             editor.setEnabled(False)
             editor.valueChanged.connect(self._mark_dirty)
             editor.setToolTip(key)
-            if key == 'stacked_grasp_offset_z':
+            if key == 'inspire_min_closure':
+                editor.setToolTip('从全开上限算起的最小收拢量。上限 1000、行程 50 时，夹持开度必须 ≤ 950。此项不改变夹力。')
+            elif key == 'sorting_confidence':
+                editor.setToolTip('同时更新 YOLO 和深度几何筛选。生效后清空旧目标，重新积累观测。')
+            elif key == 'stacked_grasp_offset_z':
                 editor.setToolTip('正值抬高上层物体的抓取 TCP，例如 0.010 表示 +1 cm；空闲时应用。检测中心和表面高度不变。')
             elif key == 'stacked_support_min_height':
                 editor.setToolTip('估计底面 Z=中心 Z−自身厚度/2；比桌面高至少该值才应用上层 Z 修正。依赖物体厚度先验。')
@@ -313,6 +368,7 @@ class SortingWidget(QWidget):
         layout.addWidget(scroll, 1)
         row = QHBoxLayout()
         self.apply_button = QPushButton('应用在线参数')
+        self.apply_button.setStyleSheet('QPushButton:enabled { background: #087e8b; color: white; }')
         self.apply_button.setEnabled(False)
         self.apply_button.clicked.connect(self._request_parameters)
         refresh = QPushButton('读取实际值 / 放弃编辑')
@@ -352,12 +408,31 @@ class SortingWidget(QWidget):
         self._combo_choices(self.planner_combo, self._planners.get(pipeline or self._default_pipeline, []),
                             planner, '管线默认算法')
 
+    def _save_resolution(self):
+        name = self.resolution_combo.currentData()
+        try:
+            save_profile(name)
+        except (ValueError, OSError) as error:
+            self.resolution_note.setText('保存失败：' + str(error))
+            return
+        self.resolution_note.setText(f'已保存 {name}。下次启动实机分拣时生效，当前图像流不变。')
+        self.log(self.resolution_note.text())
+
+    def _payload_note(self, *_):
+        disabled = (self._config.get('use_payload_collision', True) is False or
+                    not self.payload_checkbox.isChecked())
+        self.payload_note.setVisible(disabled and 'use_payload_collision' in self._config)
+        self.payload_note.setText('关闭后 MoveIt 不再检查手持物与支架、容器等的碰撞。仅在空载时切换。'
+                                  if disabled and 'use_payload_collision' in self._config else '')
+
     def _pipeline_changed(self, *args):
         self._fill_planners(planner='')
         self._mark_dirty()
 
     def _request_parameters(self):
-        values = {key: editor.value() for key, editor in self.editors.items() if key in self._config}
+        values = {key: editor.value() for key, editor in self.editors.items() if key in self._config and editor.isEnabled()}
+        if self.payload_checkbox.isEnabled():
+            values['use_payload_collision'] = self.payload_checkbox.isChecked()
         if self.pipeline_combo.isEnabled():
             values.update(planning_pipeline=self.pipeline_combo.currentData() or '',
                           planner_id=self.planner_combo.currentData() or '')
@@ -391,6 +466,11 @@ class SortingWidget(QWidget):
                 self.actual[key].setText(str(config[key]))
                 if force or not self._dirty:
                     editor.setValue(config[key])
+        payload = config.get('use_payload_collision')
+        self.actual['use_payload_collision'].setText('未提供' if payload is None else '开启' if payload else '关闭')
+        if force or not self._dirty:
+            self.payload_checkbox.setChecked(bool(payload))
+        self._payload_note()
         if all(key in config for key in PLANNER_PARAMETERS):
             self.planner_actual.setText('{} / {}'.format(config['planning_pipeline'] or 'MoveIt 默认',
                                                         config['planner_id'] or '管线默认算法'))
@@ -403,7 +483,7 @@ class SortingWidget(QWidget):
             self.planner_actual.setText('当前节点未提供算法在线参数')
         detector = config.get('detection_model', '')
         self.detector_actual.setText(DETECTION_MODELS.get(detector, '固定检测器'))
-        self.active_algorithms.setText('已应用    {}    ·    {}    ·    速度 {}    加速度 {}'.format(
+        self.active_algorithms.setText('{}  ·  {}  ·  速度 {}  加速度 {}'.format(
             self.detector_actual.text(), self.planner_actual.text(),
             config.get('velocity_scaling', '—'), config.get('acceleration_scaling', '—')))
         if force or not self._dirty:
@@ -413,7 +493,7 @@ class SortingWidget(QWidget):
             self._dirty = False
         if first or force:
             missing = [key for key in self.editors if key not in config]
-            self.parameter_note.setText('部分队列参数需要重启新版分拣节点后提供。' if missing else '已读取服务器实际值；修改后点击应用。')
+            self.parameter_note.setText('部分参数在当前分拣节点不可用。' if missing else '已读取服务器实际值；修改后点击应用。')
 
     def render(self, data):
         state = state_code(data.get('state', ''))
@@ -495,6 +575,31 @@ class SortingWidget(QWidget):
         self.planner_note.setText(planner_note)
         for key, editor in self.editors.items():
             editor.setEnabled(idle and key in config)
+        cell = data.get('cell') or {}
+        inspire = cell.get('gripper_backend') == 'inspire'
+        self.payload_warning.setVisible(inspire and bool(cell.get('payload_touch_links')) and
+                                        config.get('use_payload_collision') is False)
+        closure = self.editors['inspire_min_closure']
+        tolerance = cell.get('inspire_open_tolerance')
+        if inspire and type(tolerance) is int and 0 <= tolerance <= 50:
+            previous = closure.blockSignals(True)
+            closure.setRange(tolerance+1, 999-tolerance)
+            closure.blockSignals(previous)
+        closure.setEnabled(idle and inspire and 'inspire_min_closure' in config)
+        self.editors['sorting_confidence'].setEnabled(idle and 'sorting_confidence' in config and
+            bool(cell.get('online_detection')) and data.get('detector_settings_available', False))
+        self.payload_checkbox.setEnabled(idle and 'use_payload_collision' in config and inspire and
+            bool(cell.get('continuous_sorting') and cell.get('payload_touch_links')) and cell.get('height_mode')=='depth')
+        mode = cell.get('camera_resolution')
+        self.camera_options.setVisible(bool(mode))
+        self.resolution_combo.setEnabled(mode == 'saved')
+        self.save_resolution.setEnabled(mode == 'saved')
+        image = data.get('image')
+        rgb = f'{image.width()} × {image.height()}' if image is not None and camera_ok else '等待图像'
+        size = data.get('yolo_size') or '—'
+        detector = 'TensorRT 固定' if data.get('fixed_engine') else 'YOLO 长边'
+        suffix = '' if mode == 'saved' else ('  ·  外部相机' if mode=='external' else '  ·  启动参数指定')
+        self.input_actual.setText(f'彩色 {rgb}    ·    {detector} {size}{suffix}')
         self.apply_button.setEnabled(idle and bool(config))
         self.camera.image = data.get('image')
         self.camera.update()

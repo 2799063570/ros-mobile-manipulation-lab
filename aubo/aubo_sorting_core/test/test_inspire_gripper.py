@@ -96,6 +96,26 @@ int main() {
   assert(open.inspire_current_open_client_.calls==1 && !open.grasp_secured_.load());
   assert(open.inspire_stop_client_.calls==0 && open.failure.empty());
 
+  // Both registers read 1003 on a confirmed max-open stop in the real log.
+  for (auto value : {1003,1005,1006}) {
+    SortingTask overshoot;
+    overshoot.inspire_load_pending_=true;
+    overshoot.inspire_state_client_.reply=[value](inspire_gripper::get_grip_state& m) {
+      m.response.opening=value;return true;
+    };
+    overshoot.inspire_current_open_client_.reply=[value](inspire_gripper::get_copen& m) {
+      m.response.curopen=value;return true;
+    };
+    assert(overshoot.commandInspireGripper(0)==(value<=1005));
+    assert(overshoot.inspire_load_pending_==(value>1005));
+  }
+  SortingTask disagree;
+  disagree.inspire_load_pending_=true;
+  disagree.inspire_current_open_client_.reply=[](inspire_gripper::get_copen& m) {
+    m.response.curopen=1003;return true;
+  };
+  assert(!disagree.commandInspireGripper(0) && disagree.inspire_load_pending_);
+
   SortingTask moving;
   const std::vector<double> positions{600,994,995};
   moving.inspire_current_open_client_.reply=[&](inspire_gripper::get_copen& m) {
@@ -151,7 +171,7 @@ int main() {
   assert(close.inspire_load_pending_);
   close.inspire_state_client_.reply=[](inspire_gripper::get_grip_state&){return true;};
   assert(close.commandInspireGripper(0) && !close.inspire_load_pending_);
-  for (int value : {0,5,966,1002,-1,1000}) {
+  for (int value : {0,5,966,1002,1003,-1,1000}) {
     SortingTask empty;
     empty.inspire_state_client_.reply=[value](inspire_gripper::get_grip_state& m){
       m.response.motion_state=6; m.response.opening=value; return true;

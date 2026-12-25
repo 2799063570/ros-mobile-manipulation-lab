@@ -59,9 +59,9 @@ struct SortingTask {
   std::mutex data_mutex_;
   std::atomic<bool> stop_requested_{false};
   DetectedObjectArrayConstPtr detections_;
-  std::string target_frame_="base_link",result;
+  std::string target_frame_="base_link",result,reason;
   std::string objectCategory(const DetectedObject& d){return d.category;}
-  void setFailure(std::string code,std::string){assert(code=="GRASP_UNCONFIRMED");}
+  void setFailure(std::string code,std::string detail){reason=detail;assert(code=="GRASP_UNCONFIRMED");}
   void experimentEvent(std::string,std::string,std::string,std::string status,int,int,int,
                        std::function<void(std::ostream&)> fields) {
     std::ostringstream out;fields(out);result=status;
@@ -79,6 +79,8 @@ struct SortingTask {
     if(c=='f')f->header.stamp.sec+=1;
     if(c=='w')f->header.frame_id="camera";
     if(c=='i')f->observation_valid=false;
+    if(c=='e')f->sensor_frame.clear();
+    if(c=='a')f->header.stamp.sec-=.01;
     DetectedObject o;
     if(c=='h')o.pose.position.z+=.20; // held object
     if(c=='l')o.pose.position.z-=.02; // exposed lower layer
@@ -102,6 +104,10 @@ int main(){
     SortingTask task;task.script=script;
     assert(task.verifyPickSite(DetectedObject()) && task.result=="no_match");
   }
+  SortingTask invalid;invalid.script="aiew";invalid.queue_frame_max_age_=.005;
+  assert(!invalid.verifyPickSite(DetectedObject()));
+  assert(invalid.reason.find("invalid=4")!=std::string::npos);
+  assert(invalid.reason.find("stale=1 observation_invalid=1 missing_sensor_frame=1 wrong_frame=1")!=std::string::npos);
   SortingTask missed;missed.script="pp---";
   assert(!missed.verifyPickSite(DetectedObject()) && missed.result=="target_remains");
   SortingTask stopped;stopped.script="-!--";

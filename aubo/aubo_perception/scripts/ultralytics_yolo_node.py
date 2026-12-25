@@ -20,6 +20,7 @@ from sensor_msgs.msg import Image
 from aubo_perception.image_codec import bgr_to_image_message, image_message_to_bgr
 from aubo_perception.msg import YoloDetection, YoloDetectionArray
 from aubo_perception.srv import (CompareDetections, CompareDetectionsResponse,
+                                 ConfigureDetection, ConfigureDetectionResponse,
                                  SetDetectionModel, SetDetectionModelResponse)
 
 
@@ -40,6 +41,8 @@ class UltralyticsYoloNode:
         self.display_confidence = float(rospy.get_param("~display_confidence", max(.25, self.confidence)))
         self.iou = float(rospy.get_param("~iou", 0.70))
         self.image_size = int(rospy.get_param("~image_size", 640))
+        self.follow_camera = self.input_mode == "topic" and bool(rospy.get_param("~follow_camera", False))
+        self.source_size = None
         self.rect = bool(rospy.get_param("~rect", True))
         self.device = str(rospy.get_param("~device", "cpu"))
         self.max_detections = int(rospy.get_param("~max_detections", 100))
@@ -101,6 +104,8 @@ class UltralyticsYoloNode:
         )
         self.annotated_publisher = rospy.Publisher(annotated_topic, Image, queue_size=1, latch=self.input_mode == "image")
         if self.input_mode == "topic":
+            if rospy.get_param("~online_detection", False):
+                self.configure_service = rospy.Service("~configure_detection", ConfigureDetection, self.configure_detection)
             if baseline:
                 self.select_service = rospy.Service("~select_model", SetDetectionModel, self.select_model)
             self.image_subscriber = rospy.Subscriber(
@@ -130,6 +135,21 @@ class UltralyticsYoloNode:
             source=image, conf=self.confidence, iou=self.iou, imgsz=self.image_size,
             rect=self.rect, device=self.device, max_det=self.max_detections, verbose=False,
         )[0]
+
+    def configure_detection(self, request):
+        if not 0.0 <= request.confidence <= 1.0:
+            return ConfigureDetectionResponse(False, "invalid confidence")
+        try:
+            with self.inference_lock:
+                name = request.model or self.active_model
+                model = self.get_model(name)
+                rospy.set_param("~confidence", request.confidence)
+                self.model, self.active_model = model, name
+                self.confidence = request.confidence
+                self.switch_stamp = rospy.Time.now()
+            return ConfigureDetectionResponse(True, name)
+        except Exception as error:
+            return ConfigureDetectionResponse(False, str(error))
 
     def select_model(self, request):
         try:
@@ -250,6 +270,12 @@ class UltralyticsYoloNode:
             if not self.switch_stamp.is_zero() and message.header.stamp <= self.switch_stamp:
                 return
             image = image_message_to_bgr(message)
+            if self.follow_camera and self.source_size != image.shape[:2]:
+                height, width = image.shape[:2]
+                self.image_size = max(width, height)
+                self.source_size = image.shape[:2]
+                rospy.set_param("~image_size", self.image_size)
+                rospy.loginfo("YOLO RGB %dx%d, imgsz=%d, rect=%s", width, height, self.image_size, self.rect)
             result = self.predict(self.model, image)
             output = YoloDetectionArray()
             # 保留采集时间，几何节点依此查找深度缓存，不能改成推理完成时间。

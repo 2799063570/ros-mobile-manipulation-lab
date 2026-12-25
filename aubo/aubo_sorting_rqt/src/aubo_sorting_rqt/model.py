@@ -23,6 +23,8 @@ ACTIONS = (
 )
 # key, label, minimum, maximum, step, decimal places
 PARAMETERS = (
+    ('inspire_min_closure', '最小闭合行程 / 协议单位', 1, 999, 5, 0),
+    ('sorting_confidence', 'YOLO 检测与抓取置信度', 0., 1., .01, 3),
     ('velocity_scaling', '运动速度比例', .01, 1., .01, 2),
     ('acceleration_scaling', '运动加速度比例', .01, 1., .01, 2),
     ('grasp_offset_x', '抓取 X 修正 / m', -.05, .05, .001, 3),

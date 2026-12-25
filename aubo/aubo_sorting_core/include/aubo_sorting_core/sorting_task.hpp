@@ -15,6 +15,8 @@
 #include <moveit_msgs/DisplayTrajectory.h>
 #include <ros/ros.h>
 #include <sensor_msgs/PointCloud2.h>
+#include <sensor_msgs/JointState.h>
+#include <aubo_sorting_core/timeout_preview.hpp>
 #include <std_msgs/String.h>
 #include <std_srvs/Empty.h>
 #include <std_srvs/Trigger.h>
@@ -123,7 +125,7 @@ private:
                           const geometry_msgs::PoseStamped* transfer_goal);
   bool setSeededIkTarget(const geometry_msgs::PoseStamped& pose, const moveit_msgs::Constraints& constraints,
                          double timeout);
-  bool cartesianToImpl(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete);
+  bool cartesianToImpl(const geometry_msgs::PoseStamped& pose, const std::string& description, bool complete, bool released);
   bool commandGripperImpl(double position, const std::string& category);
   bool commandInspireGripper(double position, const std::string& category);
   bool checkInspireGrip(const std::string& stage, int motion, int opening);
@@ -176,7 +178,8 @@ private:
   void targetWorker();
   void resetInstanceQueue();
   void resetInstanceQueueLocked();
-  bool switchDetectionModel(const std::string& model);
+  bool switchDetectionModel(const std::string& model, double confidence);
+  bool canChangePayloadCollision(bool enable);
   // The caller holds queue_mutex_ while resetting or reading the observation window.
   void resetEmptyObservation(const char* reason);
   EmptyObservation emptyObservation(const ros::WallTime& now) const;
@@ -201,7 +204,7 @@ private:
   bool usesNativeNsg() const;
   bool executeNsg(const moveit_msgs::RobotTrajectory& trajectory);
   bool cartesianTo(const geometry_msgs::PoseStamped& target_pose,
-                   const std::string& description, bool require_complete = false);
+                   const std::string& description, bool require_complete = false, bool released = false);
   bool liftWithRecovery(double x, double y, const std::string& description);
   bool commandGripper(double position, const std::string& category = {});
   bool addTableCollision();
@@ -245,10 +248,13 @@ private:
   bool experiment_enabled_{false}, revalidate_trajectories_{false};
   bool optimize_transfers_{false};
   int pregrasp_audit_retries_{0};
+  int transfer_audit_retries_{0};
   double trajectory_audit_step_{0.02};
   std::string experiment_run_id_, experiment_condition_, experiment_scene_id_;
   std::string planning_pipeline_, planner_id_, planning_service_;
   std::string detection_model_;
+  double sorting_confidence_{0.60};
+  bool online_detection_{false}, payload_configured_{false};
   ros::Time detection_model_epoch_;
   std::atomic<std::uint64_t> experiment_sequence_{0};
   ros::Publisher state_publisher_;
@@ -260,6 +266,18 @@ private:
   ros::Publisher completed_counts_publisher_;
   ros::Publisher grasp_attach_publisher_;
   ros::Publisher grasp_detach_publisher_;
+  void setupTimeoutPreview();
+  void timeoutState(const sensor_msgs::JointStateConstPtr& sample);
+  void previewFromStop(const sensor_msgs::JointState& sample, TimeoutGoal goal);
+  void rememberGoal(const std::string& description, const moveit_msgs::MotionPlanRequest& request,
+                    const geometry_msgs::PoseStamped* retreat = nullptr);
+  TimeoutPreview preview_;
+  ros::Time timeout_stamp_;
+  bool timeout_replan_{false};
+  std::atomic<bool> feedback_fault_{false}, preview_cancelled_{false};
+  ros::Publisher preview_done_, preview_path_;
+  ros::Subscriber timeout_state_sub_;
+  moveit::core::RobotModelConstPtr preview_model_;
   ros::Subscriber detection_subscriber_;
   ros::Subscriber grasp_status_subscriber_;
   ros::Subscriber cloud_subscriber_;

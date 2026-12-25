@@ -68,7 +68,8 @@ bool SortingTask::revalidatePlan(moveit::planning_interface::MoveGroupInterface:
     recordAudit(srv.response.scene, start, plan.trajectory_, request, report.valid, report.reason, report.samples);
     if (!report.valid) {
       // A discarded candidate is not a failed operation until retries are exhausted.
-      if (rejected_path && report.retryable_path) *rejected_path=report.reason;
+      if (rejected_path && (payload_pending_ ? report.interior_collision : report.retryable_path))
+        *rejected_path=report.reason;
       else setFailure("SCENE_AUDIT_FAILED", report.reason);
     }
     return report.valid;

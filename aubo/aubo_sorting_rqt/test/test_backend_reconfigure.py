@@ -25,6 +25,7 @@ class BackendReconfigureTest(unittest.TestCase):
 #include <memory>
 #include <mutex>
 #define ROS_WARN_THROTTLE(...) ((void)0)
+#define ROS_WARN(...) ((void)0)
 namespace moveit_msgs {
 struct PlannerInterfaceDescription {std::string pipeline_id; std::vector<std::string> planner_ids;};
 }
@@ -34,7 +35,9 @@ struct SortingTaskConfig {
   double stacked_grasp_offset_z{0},stacked_support_min_height{.02};
   double velocity_scaling{.1}, acceleration_scaling{.1}, queue_max_age{3};
   double queue_merge_distance{.02}, queue_merge_overlap{.5};
-  double minimum_gripper_height{.06};
+  double minimum_gripper_height{.06},sorting_confidence{.60};
+  bool use_payload_collision{true};
+  int inspire_min_closure{50};
   int detection_samples{8}, target_cache_min_observations{5};
 };
 struct FakeArm {
@@ -61,9 +64,17 @@ public:
   int model_switches{0};
   int resets{0};
   void resetEmptyObservation(const char*) { ++resets; }
-  bool switchDetectionModel(const std::string& value) {
+  int inspire_open_tolerance_{5}, inspire_min_closure_{50};
+  std::atomic<bool> feedback_fault_{false}, grasp_secured_{false};
+  bool payload_pending_{false}, inspire_load_pending_{false}, use_payload_collision_{true};
+  bool scene_clear{true}, detector_ok{true};
+  std::string gripper_backend_{"inspire"};
+  double sorting_confidence_{.60};
+  bool canChangePayloadCollision(bool) {return scene_clear;}
+  bool switchDetectionModel(const std::string& value,double confidence) {
+    if (!detector_ok) return false;
     if (value != "yolo11n" && value != "gc_yolo") return false;
-    ++model_switches;
+    ++model_switches; sorting_confidence_=confidence;
     detection_model_=value;
     instance_queue_.clear();
     return true;
@@ -184,6 +195,40 @@ int main() {
   task.reconfigureCallback(config,0);
   assert(task.resets==1 && task.grasp_offset_x_==.01);
   assert(task.instance_queue_.tracks().empty());
+  config.inspire_min_closure=100;
+  config.sorting_confidence=.71;
+  config.use_payload_collision=false;
+  task.busy_=true;
+  task.reconfigureCallback(config,0);
+  assert(config.inspire_min_closure==50 && config.use_payload_collision && config.sorting_confidence==.60);
+  task.busy_=false;
+  task.inspire_load_pending_=true;
+  config.use_payload_collision=false;
+  task.reconfigureCallback(config,0);
+  assert(config.use_payload_collision);
+  task.inspire_load_pending_=false;
+  task.scene_clear=false;
+  config.use_payload_collision=false;
+  task.reconfigureCallback(config,0);
+  assert(config.use_payload_collision);
+  task.scene_clear=true;
+  task.detector_ok=false;
+  config.sorting_confidence=.71;
+  config.use_payload_collision=false;
+  task.reconfigureCallback(config,0);
+  assert(config.use_payload_collision && config.sorting_confidence==.60);
+  task.detector_ok=true;
+  config.inspire_min_closure=5;
+  task.reconfigureCallback(config,0);
+  assert(config.inspire_min_closure==50);
+  config.inspire_min_closure=100;
+  config.use_payload_collision=false;
+  config.sorting_confidence=.71;
+  task.reconfigureCallback(config,0);
+  assert(task.inspire_min_closure_==100 && !task.use_payload_collision_ && task.sorting_confidence_==.71);
+  config.use_payload_collision=true;
+  task.reconfigureCallback(config,0);
+  assert(task.use_payload_collision_);
 }
 '''
         with tempfile.TemporaryDirectory(prefix='sorting_reconfigure_') as folder:

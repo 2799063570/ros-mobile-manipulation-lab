@@ -29,6 +29,7 @@
   <arg name="nsg_dense_record" default="false" doc="Also record the 100 Hz trajectory preview"/>
   <arg name="camera_serial_no" default=""/>
   <arg name="start_camera" default="true"/>
+  <arg name="camera_resolution" default="640x480"/>
   <arg name="calibration_file" default="$(find aubo_ros_control)/config/aubo_realsense_handeye_eye_on_base.yaml"/>
   <arg name="start_gripper" default="true"/>
   <arg name="gripper_port" default="/dev/ttyUSB0"/>
@@ -60,6 +61,11 @@
   <arg name="use_detected_width" default="false"/>
   <arg name="start_perception" default="true"/>
   <arg name="start_task" default="true"/>
+  <arg name="timeout_replan" default="true" doc="关节反馈超时后，停稳并尝试一次空载路径预览，禁止自动执行"/>
+  <group if="$(eval arg('start_robot') and arg('start_task'))">
+    <param name="/aubo_i5/aubo_hw_node/timeout_replan" value="$(arg timeout_replan)" type="bool"/>
+    <param name="/color_sorting_task/timeout_replan" value="$(arg timeout_replan)" type="bool"/>
+  </group>
   <arg name="debug_view" default="false"/>
   <!-- 首次运行只启动节点；运动必须由服务显式触发。 -->
   <arg name="auto_move_to_observation" default="false"/>
@@ -129,6 +135,23 @@
       <arg name="camera_name" value="$(eval arg('camera_namespace').strip('/'))"/>
       <arg name="calibration_file" value="$(arg calibration_file)"/>
     </include>
+    <!-- Apply after the camera include. A fixed launch argument overrides the panel setting. -->
+    <group ns="$(arg camera_namespace)/realsense2_camera">
+      <group if="$(eval arg('camera_resolution') == 'saved')">
+        <param name="color_width" type="int" command="/usr/bin/python3 -m aubo_perception.camera_profile color_width"/>
+        <param name="color_height" type="int" command="/usr/bin/python3 -m aubo_perception.camera_profile color_height"/>
+        <param name="depth_width" type="int" command="/usr/bin/python3 -m aubo_perception.camera_profile depth_width"/>
+        <param name="depth_height" type="int" command="/usr/bin/python3 -m aubo_perception.camera_profile depth_height"/>
+      </group>
+      <group unless="$(eval arg('camera_resolution') == 'saved')">
+        <arg name="rgb_width" value="$(eval {'640x480':640, '1280x720':1280, '1920x1080':1920}[arg('camera_resolution')])"/>
+        <arg name="rgb_height" value="$(eval int(arg('camera_resolution').split('x')[1]))"/>
+        <param name="color_width" type="int" value="$(arg rgb_width)"/>
+        <param name="color_height" type="int" value="$(arg rgb_height)"/>
+        <param name="depth_width" type="int" value="$(eval min(1280, int(arg('rgb_width'))))"/>
+        <param name="depth_height" type="int" value="$(eval min(720, int(arg('rgb_height'))))"/>
+      </group>
+    </group>
   </group>
 
   <include if="$(arg start_gripper)" file="$(find inspire_gripper)/launch/gripper_control.launch">
@@ -178,6 +201,10 @@
          name="/color_sorting_task/planning_pipeline" value="nsg"/>
 
   <!-- 实机入口的速度参数在节点启动前统一覆盖任务 YAML。 -->
+  <param if="$(eval arg('start_perception') and arg('detector')=='yolo' and not arg('yolo_engine'))"
+         name="/ultralytics_yolo/follow_camera" value="true" type="bool"/>
+  <param if="$(arg start_task)" name="/color_sorting_task/camera_resolution" type="str"
+         value="$(eval arg('camera_resolution') if arg('start_camera') else 'external')"/>
   <param name="/color_sorting_task/velocity_scaling" value="$(arg velocity_scaling)"/>
   <param name="/color_sorting_task/acceleration_scaling" value="$(arg acceleration_scaling)"/>
 </launch>

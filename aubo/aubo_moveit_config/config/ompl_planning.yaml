@@ -31,6 +31,10 @@ planner_configs:
   RRTConnect:
     type: geometric::RRTConnect
     range: 0.0  # Max motion added to tree. ==> maxDistance_ default: 0.0, if 0.0, set on setup()
+  RRTConnectPayload:
+    type: geometric::RRTConnect
+    range: 0.2
+    longest_valid_segment_fraction: 0.0005
   RRTstar:
     type: geometric::RRTstar
     range: 0.0  # Max motion added to tree. ==> maxDistance_ default: 0.0, if 0.0, set on setup()
@@ -130,6 +134,7 @@ aubo_i5:
     - KPIECE
     - RRT
     - RRTConnect
+    - RRTConnectPayload
     - RRTstar
     - TRRT
     - PRM

@@ -26,12 +26,15 @@
   <arg name="nsg_bridge_candidate_policy" default="roadmap"/>
   <arg name="nsg_dense_record" default="false" doc="Also record the 100 Hz trajectory preview"/>
   <arg name="start_camera" default="true"/>
+  <arg name="camera_resolution" default="saved" doc="saved 使用分拣面板设置，也可指定 640x480、1280x720 或 1920x1080"/>
   <arg name="start_gripper" default="true"/>
   <arg name="start_perception" default="true"/>
   <arg name="start_task" default="true"/>
   <arg name="rviz" default="true"/>
   <arg name="rqt" default="true"/>
   <arg name="experiment_enabled" default="false"/>
+  <arg name="transfer_audit_retries" default="$(eval 2 if arg('continuous_sorting') and arg('start_robot') and not arg('experiment_enabled') and not arg('use_nsg') else 0)"
+       doc="仅预放置搬运路径中途碰撞时，执行前重新规划次数，0 关闭，最大 3"/>
   <arg name="gripper_port" default="/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"/>
   <arg name="object_height" default="0.065"/>
   <arg name="velocity_scaling" default="0.60"/>
@@ -62,12 +65,18 @@
   <rosparam command="load" file="$(arg containers_config)" ns="/color_sorting_task"/>
   <!-- Applied after the base task YAML; all parameters load before nodes start. -->
   <!-- 仅覆盖本场景启动的检测与几何节点，保留独立视觉实验的阈值。 -->
+  <param if="$(arg start_task)" name="/color_sorting_task/online_detection" type="bool" value="$(arg start_perception)"/>
+  <param if="$(arg start_task)" name="/color_sorting_task/sorting_confidence" type="double" value="$(arg sorting_confidence)"/>
   <group if="$(arg start_perception)">
+    <arg name="detector_node" value="$(eval '/tensorrt_yolo' if arg('yolo_engine') else '/ultralytics_yolo')"/>
+    <param name="$(arg detector_node)/online_detection" type="bool" value="$(arg start_task)"/>
+    <param name="/grasp_geometry/detector_settings_service" type="str" value="$(arg detector_node)/configure_detection"/>
     <param if="$(eval arg('yolo_engine') == '')" name="/ultralytics_yolo/confidence" type="double" value="$(arg sorting_confidence)"/>
     <param unless="$(eval arg('yolo_engine') == '')" name="/tensorrt_yolo/confidence" type="double" value="$(arg sorting_confidence)"/>
     <param name="/grasp_geometry/minimum_probability" type="double" value="$(arg sorting_confidence)"/>
   </group>
   <rosparam if="$(arg continuous_sorting)" command="load" file="$(arg queue_config)" ns="/color_sorting_task"/>
+  <param if="$(arg start_task)" name="/color_sorting_task/transfer_audit_retries" type="int" value="$(arg transfer_audit_retries)"/>
   <param name="/color_sorting_task/continuous_sorting" value="$(arg continuous_sorting)"/>
   <param if="$(eval arg('observation_named_target') != '')" name="/color_sorting_task/observation_named_target" value="$(arg observation_named_target)"/>
   <include file="$(find aubo_planning)/launch/publish_sorting_containers.launch">

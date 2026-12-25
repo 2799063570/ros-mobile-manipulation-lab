@@ -31,6 +31,7 @@ from aubo_perception.grasp_geometry import (validate_modes, center_height, objec
                                            ray_plane, rectangle_grasp, rectangle_footprint)
 
 from aubo_perception.msg import DetectedObject, DetectedObjectArray, YoloDetectionArray
+from aubo_perception.srv import ConfigureDetection, ConfigureDetectionResponse
 
 
 class YoloRgbdTargetNode(object):
@@ -132,8 +133,11 @@ class YoloRgbdTargetNode(object):
             self.camera_info_topic, CameraInfo, self._camera_info_callback, queue_size=1
         )
         self.depth_subscriber = rospy.Subscriber(
-            self.depth_topic, Image, self._depth_callback, queue_size=1
+            self.depth_topic, Image, self._depth_callback, queue_size=1, buff_size=2**24
         )
+        self._settings_service = rospy.get_param("~detector_settings_service", "") if self.task_mode == "sorting" else ""
+        if self._settings_service:
+            self._configure_service = rospy.Service("~configure_detection", ConfigureDetection, self._configure_detection)
         self.boxes_subscriber = rospy.Subscriber(
             self.boxes_topic, YoloDetectionArray if self.backend == "ultralytics" else BoundingBoxes,
             self._boxes_callback, queue_size=1
@@ -162,8 +166,29 @@ class YoloRgbdTargetNode(object):
                 self._depth_cache.clear()  # Simulation clock reset.
             self._depth_cache.append(message)
 
+    def _configure_detection(self, request):
+        if not 0.0 <= request.confidence <= 1.0:
+            return ConfigureDetectionResponse(False, "invalid confidence")
+        # Serialize detector changes with the RGB-D callback. No queued image
+        # from the previous threshold may enter a new observation window.
+        with self._vision_lock:
+            try:
+                update = rospy.ServiceProxy(self._settings_service, ConfigureDetection)(request)
+            except rospy.ServiceException as error:
+                return ConfigureDetectionResponse(False, str(error))
+            if update.success:
+                self.minimum_probability = request.confidence
+                self._vision_epoch = rospy.Time.now()
+                # Both consumers have already switched. A failed diagnostic
+                # write must not tell the task to keep its old threshold.
+                try:
+                    rospy.set_param("~minimum_probability", self.minimum_probability)
+                except Exception as error:
+                    rospy.logwarn("Could not mirror active RGB-D confidence to parameter server: %s", error)
+            return update
+
     def _boxes_callback(self, message):
-        if getattr(self, '_servo_controls', False):
+        if getattr(self, '_servo_controls', False) or getattr(self, '_settings_service', ''):
             with self._vision_lock:
                 stamp = getattr(message, 'image_header', message.header).stamp
                 if not self._enabled or stamp <= self._vision_epoch:
@@ -243,13 +268,15 @@ class YoloRgbdTargetNode(object):
         raw = str(getattr(box, "Class", getattr(box, "class_name", "")))
         return str(self.class_aliases.get(raw, raw)).lower()
 
-    def _depth_for_box(self, depth, box):
+    def _depth_for_box(self, depth, box, label=""):
         height, width = depth.shape[:2]
         xmin = max(0, min(width - 1, int(box.xmin)))
         xmax = max(0, min(width, int(box.xmax)))
         ymin = max(0, min(height - 1, int(box.ymin)))
         ymax = max(0, min(height, int(box.ymax)))
         if xmax <= xmin or ymax <= ymin:
+            rospy.logwarn_throttle(1.0, "[GraspVision] empty_depth_roi class=%s bounds=(%d,%d,%d,%d)",
+                                   label, xmin, ymin, xmax, ymax)
             return None
         cx = 0.5 * (xmin + xmax)
         cy = 0.5 * (ymin + ymax)
@@ -269,8 +296,12 @@ class YoloRgbdTargetNode(object):
         finite = np.isfinite(samples)
         with np.errstate(invalid="ignore"):
             valid = finite & (samples >= self.minimum_depth) & (samples <= self.maximum_depth)
+        total = samples.size
         samples = samples[valid]
         if samples.size < 5:
+            rospy.logwarn_throttle(1.0,
+                "[GraspVision] insufficient_depth class=%s pixel=(%.1f,%.1f) valid=%d/%d required=5 range_m=[%.2f,%.2f]",
+                label, cx, cy, samples.size, total, self.minimum_depth, self.maximum_depth)
             return None
         return float(np.median(samples)), int(round(cx)), int(round(cy))
 
@@ -373,22 +404,28 @@ class YoloRgbdTargetNode(object):
             v = float(getattr(box, "center_y", (box.ymin + box.ymax)/2))
             if not (0 <= u < info.width and 0 <= v < info.height):
                 output.observation_valid = False
+                rospy.logwarn_throttle(1.0, "[GraspVision] invalid_center class=%s pixel=(%.1f,%.1f) image=%dx%d",
+                                       label, u, v, info.width, info.height)
                 continue
             dimensions = (float(getattr(box, "width", box.xmax-box.xmin)),
                           float(getattr(box, "height", box.ymax-box.ymin)),
                           float(getattr(box, "angle", 0.0)))
             if not all(math.isfinite(value) for value in dimensions) or min(dimensions[:2]) <= 0:
                 output.observation_valid = False
+                rospy.logwarn_throttle(1.0, "[GraspVision] invalid_box class=%s pixel=(%.1f,%.1f) dimensions=%s",
+                                       label, u, v, dimensions)
                 continue
             camera_pose = None
             if depth is not None:
-                depth_result = self._depth_for_box(depth, box)
+                depth_result = self._depth_for_box(depth, box, label)
                 if depth_result is None:
                     output.observation_valid = False
                     continue
                 camera_pose = self._camera_pose(info, stamp, depth_result[0], u, v)
                 if camera_pose is None:
                     output.observation_valid = False
+                    rospy.logwarn_throttle(1.0, "[GraspVision] invalid_intrinsics camera=%s fx=%s fy=%s",
+                                           info.header.frame_id, info.K[0], info.K[4])
                     continue
                 if self.task_mode in ("servo", "both") and label == self.selected_class.lower():
                     ranked.append((probability, camera_pose, label))

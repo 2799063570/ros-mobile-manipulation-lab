@@ -72,6 +72,7 @@ add_library(color_sorting_task
   src/workspace_manager.cpp
   src/direct_place.cpp
   src/motion_executor.cpp
+  src/timeout_preview.cpp
   src/grasp_attachment.cpp
   src/payload_collision.cpp
   src/pick_place.cpp
@@ -114,6 +115,11 @@ install(FILES README.md
 )
 
 if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(timeout_preview_test test/timeout_preview_test.cpp)
+  if(TARGET timeout_preview_test)
+    add_dependencies(timeout_preview_test ${catkin_EXPORTED_TARGETS})
+    target_link_libraries(timeout_preview_test ${catkin_LIBRARIES})
+  endif()
   catkin_add_gtest(cartesian_timing_test test/cartesian_timing_test.cpp)
   if(TARGET cartesian_timing_test)
     target_include_directories(cartesian_timing_test PRIVATE ${aubo_moveit_config_INCLUDE_DIRS})

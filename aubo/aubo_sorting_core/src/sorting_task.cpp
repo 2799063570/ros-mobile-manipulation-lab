@@ -1,6 +1,8 @@
 #include <aubo_sorting_core/sorting_task.hpp>
 #include <aubo_sorting_core/ExperimentAudit.h>
 #include <aubo_perception/SetDetectionModel.h>
+#include <aubo_perception/ConfigureDetection.h>
+#include <aubo_sorting_core/payload_collision.hpp>
 
 // Generic category-sorting task; the executable and ROS node retain their historical names.
 #include "task_utils.hpp"
@@ -116,6 +118,7 @@ SortingTask::SortingTask(ros::NodeHandle nh, ros::NodeHandle private_nh)
                                             &SortingTask::configureWorkspaceService, this));// 配置工作区请求
 
   setupDynamicReconfigure();
+  setupTimeoutPreview();
 
   std_msgs::Bool unlocked;
   unlocked.data = false;
@@ -128,6 +131,8 @@ SortingTask::SortingTask(ros::NodeHandle nh, ros::NodeHandle private_nh)
 
 SortingTask::~SortingTask()
 {
+  preview_cancelled_.store(true);
+  timeout_state_sub_.shutdown();
   reconfigure_server_.reset();
   detection_subscriber_.shutdown();
   target_worker_shutdown_.store(true);
@@ -281,11 +286,14 @@ std::pair<bool, std::string> SortingTask::startOperation(
   // 启动一个操作 在非busy_下 
   {
     std::lock_guard<std::mutex> lock(operation_mutex_);
+    if (feedback_fault_.load())
+      return std::make_pair(false, "joint feedback timeout, restart required");
     if (busy_.load())
       return std::make_pair(false, "another operation is running");
     if (!initialized_.load())
       return std::make_pair(false, "sorting node is not initialized");
     busy_.store(true);
+    preview_.clear();
     stop_requested_.store(false);// 清除停止请求标志
     {
       std::lock_guard<std::mutex> data_lock(data_mutex_);
@@ -322,7 +330,12 @@ std::pair<bool, std::string> SortingTask::startOperation(
     std_msgs::Bool unlocked;
     unlocked.data = false;
     base_lock_publisher_.publish(unlocked);// 发布解锁信号 通知底盘解锁
-    if (stop_requested_.load())
+    if (feedback_fault_.load())
+    {
+      observation_ready_.store(false);
+      publishState(State::ERROR, "joint feedback timeout, restart required");
+    }
+    else if (stop_requested_.load())
     {
       observation_ready_.store(false);
       publishState(State::STOPPED, "operation cancelled");
@@ -370,6 +383,8 @@ bool SortingTask::stopService(std_srvs::Trigger::Request&,
   const auto request_instance_id = active_instance_id_.load();
   std::lock_guard<std::mutex> lock(operation_mutex_);
   stop_requested_.store(true);
+  if (feedback_fault_.load()) preview_cancelled_.store(true);
+  preview_.clear();
   response.success = true;
   if (gripper_client_)
     gripper_client_->cancelAllGoals();
@@ -480,6 +495,9 @@ void SortingTask::setupDynamicReconfigure()
   private_nh_.setParam("planning_pipeline", planning_pipeline_);
   private_nh_.setParam("planner_id", planner_id_);
   private_nh_.setParam("detection_model", detection_model_);
+  private_nh_.setParam("inspire_min_closure", inspire_min_closure_);
+  private_nh_.setParam("use_payload_collision", use_payload_collision_);
+  private_nh_.setParam("sorting_confidence", sorting_confidence_);
   private_nh_.setParam("detection_timeout", detection_timeout_);
   private_nh_.setParam("detection_samples", detection_samples_);
   private_nh_.setParam("grasp_offset_x", grasp_offset_x_);
@@ -499,18 +517,42 @@ void SortingTask::setupDynamicReconfigure()
   reconfigure_server_->setCallback(callback);
 }
 
-bool SortingTask::switchDetectionModel(const std::string& model)
+bool SortingTask::canChangePayloadCollision(bool enable)
 {
-  if (detection_model_.empty() || (model != "gc_yolo" && model != "yolo11n"))
+  if (gripper_backend_!="inspire" || !payload_configured_ || !initialized_.load()) return false;
+  const auto model = arm_->getRobotModel();
+  if (enable && (!model->hasLinkModel(target_frame_) || !model->hasLinkModel(end_effector_link_))) return false;
+  for (const auto& link : payload_touch_links_)
+    if (enable && !model->hasLinkModel(link)) return false;
+  // Never hide a retained load, including a stale attachment from another session.
+  moveit_msgs::PlanningScene scene;
+  return readPayloadScene(scene) && !payload::find(scene) && !payload::inWorld(scene);
+}
+
+bool SortingTask::switchDetectionModel(const std::string& model, double confidence)
+{
+  if (model!=detection_model_ && (detection_model_.empty() || (model!="gc_yolo" && model!="yolo11n")))
     return false;
-  auto client = nh_.serviceClient<aubo_perception::SetDetectionModel>("/ultralytics_yolo/select_model");
-  aubo_perception::SetDetectionModel selection;
-  selection.request.model = model;
-  if (!client.call(selection) || !selection.response.success)
-  {
-    ROS_WARN_STREAM("Detector switch failed: " << selection.response.message);
-    return false;
+  if (online_detection_) {
+    auto client = nh_.serviceClient<aubo_perception::ConfigureDetection>("/grasp_geometry/configure_detection");
+    aubo_perception::ConfigureDetection update;
+    update.request.model = model;
+    update.request.confidence = confidence;
+    if (!client.call(update) || !update.response.success) {
+      ROS_WARN_STREAM("Detector settings rejected: " << update.response.message);
+      return false;
+    }
+  } else {
+    if (confidence!=sorting_confidence_) return false;
+    auto client = nh_.serviceClient<aubo_perception::SetDetectionModel>("/ultralytics_yolo/select_model");
+    aubo_perception::SetDetectionModel selection;
+    selection.request.model = model;
+    if (!client.call(selection) || !selection.response.success) {
+      ROS_WARN_STREAM("Detector switch failed: " << selection.response.message);
+      return false;
+    }
   }
+  sorting_confidence_ = confidence;
   detection_model_ = model;
   resetInstanceQueueLocked();
   std::lock_guard<std::mutex> lock(data_mutex_);
@@ -526,7 +568,10 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
   std::lock_guard<std::mutex> lock(operation_mutex_);
   std::lock_guard<std::mutex> queue_lock(queue_mutex_);
   const bool planner_changed = config.planning_pipeline != planning_pipeline_ || config.planner_id != planner_id_;
-  const bool detector_changed = config.detection_model != detection_model_;
+  const bool detector_changed = config.detection_model != detection_model_ ||
+      config.sorting_confidence != sorting_confidence_;
+  const bool closure_changed = config.inspire_min_closure != inspire_min_closure_;
+  const bool payload_changed = config.use_payload_collision != use_payload_collision_;
   bool planner_valid = true;
   if (planner_changed && !busy_.load())
   {
@@ -564,7 +609,8 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
       config.target_cache_min_observations == target_cache_min_observations_ &&
       config.queue_max_age == instance_queue_.max_age &&
       config.queue_merge_distance==instance_queue_.merge_distance && config.queue_merge_overlap==instance_queue_.merge_overlap &&
-      config.minimum_gripper_height==minimum_gripper_height_ && !planner_changed && !detector_changed;
+      config.minimum_gripper_height==minimum_gripper_height_ && !planner_changed && !detector_changed &&
+      !closure_changed && !payload_changed;
   const bool finite = std::isfinite(config.detection_timeout) && std::isfinite(config.grasp_offset_x) &&
       std::isfinite(config.grasp_offset_y) && std::isfinite(config.velocity_scaling) &&
       std::isfinite(config.acceleration_scaling) && std::isfinite(config.queue_max_age) &&
@@ -574,16 +620,26 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
       config.stacked_grasp_offset_z>=-.05 && config.stacked_grasp_offset_z<=.05 &&
       std::isfinite(config.stacked_support_min_height) && config.stacked_support_min_height>=.005 &&
       config.stacked_support_min_height<=.30;
-  if (busy_.load() || !planner_valid || !finite || !stacked_valid || config.detection_timeout <= queue_empty_confirmation_ ||
+  if (busy_.load() || feedback_fault_.load() || !std::isfinite(config.sorting_confidence) ||
+      config.sorting_confidence<0 || config.sorting_confidence>1 ||
+      ((closure_changed || payload_changed || detector_changed) &&
+       (payload_pending_ || inspire_load_pending_ || grasp_secured_.load())) ||
+      (closure_changed && (gripper_backend_!="inspire" ||
+       config.inspire_min_closure<=inspire_open_tolerance_ || config.inspire_min_closure>=1000-inspire_open_tolerance_)) ||
+      !planner_valid || !finite || !stacked_valid || config.detection_timeout <= queue_empty_confirmation_ ||
       config.queue_max_age > instance_queue_.retention || config.queue_max_age > queue_reserved_max_age_ ||
       config.queue_merge_distance>instance_queue_.match_distance || config.queue_merge_distance<=0 ||
       config.queue_merge_overlap<=0 || config.queue_merge_overlap>1 || config.minimum_gripper_height<0 ||
       config.minimum_gripper_height>=std::min({pregrasp_height_,lift_min_height_,preplace_height_}) ||
-      (detector_changed && !switchDetectionModel(config.detection_model)))
+      (payload_changed && !canChangePayloadCollision(config.use_payload_collision)) ||
+      (detector_changed && !switchDetectionModel(config.detection_model, config.sorting_confidence)))
   {
     config.planning_pipeline = planning_pipeline_;
     config.planner_id = planner_id_;
     config.detection_model = detection_model_;
+    config.sorting_confidence = sorting_confidence_;
+    config.inspire_min_closure = inspire_min_closure_;
+    config.use_payload_collision = use_payload_collision_;
     config.detection_timeout = detection_timeout_;
     config.detection_samples = detection_samples_;
     config.grasp_offset_x = grasp_offset_x_;
@@ -601,6 +657,10 @@ void SortingTask::reconfigureCallback(SortingTaskConfig& config, uint32_t)
       ROS_WARN_THROTTLE(2.0, "Sorting parameters rejected: task busy, algorithm unavailable, or invalid task parameters");
     return;
   }
+  if (payload_changed && !config.use_payload_collision)
+    ROS_WARN("MoveIt carried-object collision geometry disabled for subsequent picks");
+  use_payload_collision_ = config.use_payload_collision;
+  inspire_min_closure_ = config.inspire_min_closure;
   detection_timeout_ = config.detection_timeout;
   detection_samples_ = config.detection_samples;
   if (grasp_offset_x_ != config.grasp_offset_x || grasp_offset_y_ != config.grasp_offset_y) {

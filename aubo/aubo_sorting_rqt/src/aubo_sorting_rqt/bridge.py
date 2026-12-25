@@ -44,7 +44,7 @@ class RosBridge(QObject):
         self._subscribe('target_cache', String, self._queue)
         self._subscribe('progress', String, self._progress)
         self._subscribe('completed_counts', String, self._completed_counts)
-        self._subscribers.append(rospy.Subscriber(image_topic, Image, self._image, queue_size=1))
+        self._subscribers.append(rospy.Subscriber(image_topic, Image, self._image, queue_size=1, buff_size=2**24))
         self._subscribers.append(rospy.Subscriber(hardware_topic, DiagnosticArray,
                                                   self._hardware, queue_size=1))
         self._thread(self._discover)
@@ -161,13 +161,21 @@ class RosBridge(QObject):
                         client.close()
                         return
                     self._client = client
+                detector_service = rospy.get_param('/grasp_geometry/detector_settings_service', '')
+                detector = detector_service.rpartition('/')[0]
+                self._put(detector_settings_available=bool(detector_service in services and
+                              '/grasp_geometry/configure_detection' in services),
+                          yolo_size=rospy.get_param(detector + '/image_size', None) if detector else None,
+                          fixed_engine=detector=='/tensorrt_yolo')
                 self._put(cell={key: rospy.get_param(self.task_node + '/' + key, None)
                                 for key in ('sort_classes', 'table_center', 'table_size',
-                                            'continuous_sorting', 'target_frame')})
+                                            'continuous_sorting', 'target_frame', 'gripper_backend',
+                                            'payload_touch_links', 'height_mode', 'camera_resolution',
+                                            'inspire_open_tolerance', 'online_detection')})
                 self._put(review_dir=rospy.get_param('/thesis_experiment_recorder/output_dir', ''))
                 self._discover_planners()
             except Exception:
-                self._put(services=set(), detector_switch_available=False)
+                self._put(services=set(), detector_switch_available=False, detector_settings_available=False)
             self._closed.wait(2.)
 
     def _discover_planners(self):

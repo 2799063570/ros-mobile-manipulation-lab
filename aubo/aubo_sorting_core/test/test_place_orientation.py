@@ -117,7 +117,9 @@ struct SortingTask {
   bool moveToPreplace(double x,double y,double z,const std::string& category) {
     return moveToPose(makePose(x,y,z), category+" pre-place");
   }
-  bool cartesianTo(Pose p,const std::string&) { poses.push_back(p);return true; }
+  bool cartesianTo(Pose p,const std::string& stage,bool=false,bool released=false) {
+    assert(released==(stage=="box retreat")); poses.push_back(p);return true;
+  }
   bool liftWithRecovery(double,double,const std::string&) { lift_angle=active_grasp_angle_;return lift_ok; }
   bool xyInTargetFrame(const std::string&,const std::vector<double>& xy,double& x,double& y) {
     x=xy[0];y=xy[1];return true;

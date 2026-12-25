@@ -90,6 +90,34 @@ class InputTest(unittest.TestCase):
             finally:
                 sys.path[:] = old_path
 
+    def test_follow_actual_camera_and_configure_detector(self):
+        rospy.rostime.set_rostime_initialized(True)
+        node = module.UltralyticsYoloNode.__new__(module.UltralyticsYoloNode)
+        node.inference_lock = module.threading.Lock()
+        node.models = {'gc_yolo':Mock()}
+        node.paths = {'gc_yolo':'gc.pt'}
+        node.active_model = 'gc_yolo'
+        node.device, node.iou, node.max_detections = 'cpu', .7, 100
+        node.rect, node.follow_camera, node.source_size = True, True, None
+        node.publish_annotated, node.input_mode = False, 'topic'
+        node.minimum_interval, node.last_inference_time = 0., 0.
+        node.detections_publisher = Mock()
+        node.models['gc_yolo'].predict.return_value = [NS(obb=None, boxes=None)]
+        with patch.object(rospy,'set_param'), patch.object(rospy.Time,'now',return_value=rospy.Time(10)):
+            self.assertTrue(node.configure_detection(NS(model='', confidence=.68)).success)
+            self.assertFalse(node.configure_detection(NS(model='unknown',confidence=.2)).success)
+            self.assertFalse(node.configure_detection(NS(model='',confidence=float('nan'))).success)
+            with patch.object(rospy, 'set_param', side_effect=OSError('unavailable')):
+                self.assertFalse(node.configure_detection(NS(model='', confidence=.88)).success)
+            self.assertEqual(node.confidence, .68)
+            for stamp, width, height in [(9,640,480),(11,1280,720),(12,1920,1080),(13,640,480)]:
+                msg = module.bgr_to_image_message(np.zeros((height,width,3),np.uint8),module.Image())
+                msg.header.stamp=rospy.Time(stamp)
+                node.image_callback(msg)
+            self.assertEqual([c.kwargs['imgsz'] for c in node.model.predict.call_args_list],[1280,1920,640])
+            self.assertTrue(all(c.kwargs['conf']==.68 for c in node.model.predict.call_args_list))
+            self.assertEqual(node.detections_publisher.publish.call_count,3)
+
     def test_local_image_latched_once_and_never_subscribes(self):
         rospy.rostime.set_rostime_initialized(True)
         with tempfile.TemporaryDirectory() as directory:

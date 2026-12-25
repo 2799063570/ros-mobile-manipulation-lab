@@ -17,6 +17,7 @@ struct TrajectoryAudit {
   unsigned int samples{0};
   int segment{-1};
   bool retryable_path{false};
+  bool interior_collision{false};
 };
 
 // Check the whole robot against the frozen scene and its ACM, including self
@@ -92,6 +93,7 @@ inline TrajectoryAudit auditTrajectory(const planning_scene::PlanningScene& scen
         why << " collision";
         for (const auto& contact : collisions.contacts)
           why << " [" << contact.first.first << " / " << contact.first.second << "]";
+        result.interior_collision=interior;
         result.retryable_path=interior;
       } else if (!scene.isStateFeasible(state)) {
         why << " infeasible state";
