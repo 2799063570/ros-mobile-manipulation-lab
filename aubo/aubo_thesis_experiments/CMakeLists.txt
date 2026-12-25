@@ -20,11 +20,11 @@ add_dependencies(paired_planning_node ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catk
 target_link_libraries(paired_planning_node ${catkin_LIBRARIES})
 catkin_install_python(PROGRAMS scripts/record_experiment.py scripts/evaluate_experiment.py
   scripts/make_experiment_matrix.py scripts/audit_trajectory.py scripts/nsg_moveit_adapter.py
-  scripts/paired_joint_experiment.py scripts/plot_paired_joints.py
+  scripts/paired_joint_experiment.py scripts/plot_paired_joints.py scripts/replay_audit.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(TARGETS audit_trajectory_node paired_planning_node RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(DIRECTORY launch config DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
-install(FILES README.md VALIDATION.md DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
+install(FILES README.md VALIDATION.md REPLAY_AUDIT.md DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
 if(CATKIN_ENABLE_TESTING)
   catkin_add_nosetests(test)
   catkin_add_gtest(scene_audit_test test/scene_audit_test.cpp)

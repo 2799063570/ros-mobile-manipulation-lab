@@ -1,0 +1,51 @@
+{
+  "case": "56046",
+  "source": "case56046.json",
+  "frame": "base_link",
+  "tip": "gripper_link",
+  "kind": "planned",
+  "cropped": true,
+  "lang": "zh",
+  "joints": "rad",
+  "camera_angles": "deg",
+  "obstacle_rows": 27,
+  "azim": 38,
+  "elev": 60,
+  "panel_span_m": 1.4623514237985036,
+  "panel_center_m": [
+    0.1128785844053368,
+    0.1825843686525167
+  ],
+  "dpi": 600,
+  "panels": [
+    [
+      "rrt_connect",
+      0,
+      "RRT-Connect"
+    ],
+    [
+      "nsg",
+      0,
+      "NSG-RRT-Connect"
+    ]
+  ],
+  "pose_indices_zero_based": {
+    "rrt_connect": [
+      0,
+      220,
+      282,
+      463
+    ],
+    "nsg": [
+      0,
+      186,
+      341,
+      440
+    ]
+  },
+  "intermediate_count": 2,
+  "waypoint_counts": {
+    "rrt_connect": 464,
+    "nsg": 441
+  }
+}

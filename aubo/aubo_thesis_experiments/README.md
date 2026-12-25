@@ -145,6 +145,10 @@ rosrun aubo_thesis_experiments plot_paired_joints.py "$HOME/e5/scene01_pair01" \
 
 出图仅需 Python 和 Matplotlib。可将配对目录复制回分析机，用本包的 `src` 加入 `PYTHONPATH`，直接运行绘图脚本。输出 3 行 × 2 列的六轴曲线和 `source_data.csv`，图保存为 SVG、PDF、PNG、600 dpi TIFF。实线为期望角，虚线为实测角，时间轴保留两次运动各自的实际时长。作图检查首末反馈距指令起终点在 0.25 s 内，途中采样间隔超过 0.25 s 时断开连线。每张图对应一对明确指定的执行记录。
 
+## E5 实机误差与表 8 复算
+
+[离线复算说明](REPLAY_AUDIT.md)包含[60 次配对清单](config/e5_schedule.csv)、单条控制器日志恢复、批量误差统计、失败与缺失记录核对、六轴误差曲线及逐次 RMSE 分布图。入口 scripts/replay_audit.py 不发起机器人动作。
+
 ## 三维定位、角度和宽度误差
 
 复制 `config/localization_samples.csv`，在至少覆盖不同位置/角度/距离/类别的独立样本中记录预测与真值。坐标单位m、角度rad，预测与真值使用同一明确坐标系。真值不能直接取生成预测的同一深度值或同一标定拟合点；标定验证应使用留出观测。失败样本也保留，`valid=0`。
