@@ -25,15 +25,20 @@ target_compile_features(aubo_thesis_rviz_goal_reader PRIVATE cxx_std_14)
 target_compile_definitions(aubo_thesis_rviz_goal_reader PRIVATE QT_NO_KEYWORDS)
 add_dependencies(aubo_thesis_rviz_goal_reader ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 target_link_libraries(aubo_thesis_rviz_goal_reader ${catkin_LIBRARIES} Qt5::Widgets)
-catkin_install_python(PROGRAMS scripts/chapter5_experiment.py scripts/record_experiment.py scripts/evaluate_experiment.py
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/chapter5_experiment.py")
+  catkin_install_python(PROGRAMS scripts/chapter5_experiment.py DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+else()
+  message(WARNING "chapter5_experiment.py is missing. Chapter 5 CLI will not be installed.")
+endif()
+catkin_install_python(PROGRAMS scripts/record_experiment.py scripts/evaluate_experiment.py
   scripts/make_experiment_matrix.py scripts/audit_trajectory.py scripts/nsg_moveit_adapter.py
-  scripts/paired_joint_experiment.py scripts/plot_paired_joints.py
+  scripts/paired_joint_experiment.py scripts/plot_paired_joints.py scripts/replay_audit.py
   scripts/experiment_workbench.py scripts/analyze_detection.py scripts/sorting_console.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(TARGETS audit_trajectory_node paired_planning_node RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(TARGETS aubo_thesis_rviz_goal_reader LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION})
 install(DIRECTORY launch config DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
-install(FILES README.md VALIDATION.md rviz_plugins.xml DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
+install(FILES README.md VALIDATION.md REPLAY_AUDIT.md rviz_plugins.xml DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
 if(CATKIN_ENABLE_TESTING)
   catkin_add_nosetests(test)
   catkin_add_gtest(scene_audit_test test/scene_audit_test.cpp)
