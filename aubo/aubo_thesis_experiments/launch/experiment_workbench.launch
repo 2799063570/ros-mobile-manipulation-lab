@@ -1,7 +1,8 @@
 <launch>
   <!-- 独立启动工作台时默认复用相机。统一入口可同时开启相机和配对规划。 -->
   <arg name="start_camera" default="false"/>
-  <arg name="start_detection" default="true"/>
+  <arg name="replay_review" default="false"/>
+  <arg name="start_detection" default="$(eval not arg('replay_review'))"/>
   <arg name="start_paired_planning" default="false"/>
   <arg name="start_trajectory_auditor" default="true"/>
   <!-- 相机序列号留空时使用默认设备。复用已启动的相机时核对彩色图像话题。 -->
@@ -42,7 +43,7 @@
     <arg name="start_trajectory_auditor" value="$(arg start_trajectory_auditor)"/>
   </include>
   <!-- 关闭检测时优先显示规划页，工作台可读取历史数据。 -->
-  <node pkg="aubo_thesis_experiments" type="experiment_workbench.py" name="thesis_experiment_workbench"
+  <node pkg="aubo_thesis_experiments" type="$(eval 'replay_workbench.py' if arg('replay_review') else 'experiment_workbench.py')" name="thesis_experiment_workbench"
         output="screen" required="true">
     <param name="image_topic" value="$(arg image_topic)"/>
     <param name="detection_dir" value="$(arg detection_dir)"/>

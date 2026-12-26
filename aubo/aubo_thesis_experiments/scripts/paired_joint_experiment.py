@@ -4,6 +4,7 @@
 import argparse
 import copy
 import csv
+import hashlib
 import json
 import math
 import shutil
@@ -544,7 +545,11 @@ def execute(args):
         raise RuntimeError('the requested real-workcell candidates must pass planning and timing')
     if robot_config() != pair['robot_config']:
         raise RuntimeError('robot model or dynamics limits changed since paired planning')
-    timed = read_json(args.pair / args.method / 'timing.json')
+    timing_bytes = (args.pair / args.method / 'timing.json').read_bytes()
+    timing_sha256 = hashlib.sha256(timing_bytes).hexdigest()
+    if args.preview_sha256 and timing_sha256 != args.preview_sha256:
+        raise RuntimeError('trajectory changed after preview, reload and preview again')
+    timed = json.loads(timing_bytes)
     trajectory = ros_message(RobotTrajectory, timed['trajectory'])
     timing_policy = args.pair / 'execution_timing.json'
     audited_timing = timing_policy.is_file()
@@ -567,7 +572,8 @@ def execute(args):
         request.goal_constraints = joint_goal(goal)
     output = args.pair / args.method / ('returns' if returning else 'executions') / args.run_id
     output.mkdir(parents=True, exist_ok=False)
-    status = {'success': False, 'controller': args.controller, 'started_wall': time.time()}
+    status = {'success': False, 'controller': args.controller, 'started_wall': time.time(),
+              'stage': 'preflight', 'goal_sent': False, 'timing_sha256': timing_sha256}
     if returning:
         status['forward_run_id'] = args.return_from
     try:
@@ -616,7 +622,9 @@ def execute(args):
                     raise RuntimeError('MoveIt execution velocity scaling must be 1.0 for an exact replay')
                 duration = trajectory.joint_trajectory.points[-1].time_from_start.to_sec()
                 sent = True
+                status['stage'] = 'send_goal'
                 client.send_goal(ExecuteTrajectoryGoal(trajectory=trajectory))
+                status.update(stage='await_result', goal_sent=True)
                 acknowledged = client.wait_for_result(rospy.Duration(duration * 2 + 10))
                 if not acknowledged:
                     raise RuntimeError('MoveIt trajectory execution timed out')
@@ -632,6 +640,7 @@ def execute(args):
                         status['cancel_result_received'] = client.wait_for_result(rospy.Duration(2))
                 finally:
                     recorder.close()
+        status['stage'] = 'feedback_export'
         with raw_path.open(encoding='utf-8') as stream:
             feedback = export_feedback((json.loads(line) for line in stream),
                                        expected, output / 'feedback.csv')
@@ -639,17 +648,19 @@ def execute(args):
         status['command_duration_s'] = duration
         status['feedback_covers_motion'] = feedback['first_s'] <= 0.25 and feedback['last_s'] >= duration - 0.25
         results = feedback['controller_results']
+        status['stage'] = 'verify_result'
         if (status['moveit_action_state'] != GoalStatus.SUCCEEDED or result is None or
                 result.error_code.val != MoveItErrorCodes.SUCCESS or len(results) != 1 or
                 results[0]['status']['status'] != GoalStatus.SUCCEEDED or
                 results[0]['result']['error_code'] != FollowJointTrajectoryResult.SUCCESSFUL):
             raise RuntimeError('MoveIt and the matched controller goal did not both report success')
+        status['stage'] = 'final_state'
         after, end = stationary_state(args.joint_states)
         status['final_joint_state'] = to_dict(after)
         status['final_error_max_rad'] = distance(end, goal)
         if returning and status['final_error_max_rad'] > RESET_TOLERANCE_RAD:
             raise RuntimeError('return finished outside the paired start tolerance')
-        status['success'] = True
+        status.update(success=True, stage='completed')
     except KeyboardInterrupt:
         status['error'] = 'operator interrupted the execution command'
         return 130
@@ -657,6 +668,7 @@ def execute(args):
         status['error'] = str(error)
         rospy.logerr('%s', error)
     finally:
+        status['ended_wall'] = time.time()
         save_json(output / 'execution_status.json', status)
     return 0 if status['success'] else 2
 
@@ -689,6 +701,7 @@ def main():
     execute_parser.add_argument('pair', type=Path)
     execute_parser.add_argument('method', choices=METHODS)
     execute_parser.add_argument('--run-id', required=True)
+    execute_parser.add_argument('--preview-sha256', help='require the exact timing file previewed in RViz')
     execute_parser.add_argument('--joint-states', default='/joint_states')
     execute_parser.add_argument('--controller', default=CONTROLLER)
     execute_parser.add_argument('--execute-action', default='/execute_trajectory')

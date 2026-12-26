@@ -1,0 +1,15 @@
+<launch>
+  <!-- 复用已启动的实机、MoveIt、原生 NSG 与 RViz。此入口不启动驱动或分拣。 -->
+  <arg name="planning_dir" default="$(env HOME)/aubo_experiments/replay"/>
+  <arg name="start_paired_planning" default="true"/>
+  <arg name="start_trajectory_auditor" default="true"/>
+  <arg name="joint_states" default="/joint_states"/>
+  <arg name="controller" default="/aubo_i5/aubo_i5_controller/follow_joint_trajectory"/>
+  <arg name="execute_action" default="/execute_trajectory"/>
+  <arg name="planning_frame" default="base_link"/>
+  <include file="$(find aubo_thesis_experiments)/launch/experiment_workbench.launch" pass_all_args="true">
+    <arg name="replay_review" value="true"/>
+    <arg name="start_camera" value="false"/>
+    <arg name="start_detection" value="false"/>
+  </include>
+</launch>

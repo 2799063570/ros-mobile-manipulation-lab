@@ -1,5 +1,9 @@
 # AUBO 视觉、规划验证与实机分拣实验
 
+## 关节回放和表 8 复核
+
+独立界面使用 `roslaunch aubo_thesis_experiments replay_workbench.launch`。仅分析数据可在本包目录运行 `python scripts/replay_workbench.py --offline`。详见[实机试次、误差计算和报告说明](REPLAY_AUDIT.md)。
+
 ## 统一启动
 
 在已编译的工作空间中，每个新终端先加载一次环境。

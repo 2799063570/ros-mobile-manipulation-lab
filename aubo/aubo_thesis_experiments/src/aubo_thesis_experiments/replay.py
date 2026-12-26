@@ -16,7 +16,8 @@ METRICS = ('samples', 'sse_rad2', 'rmse_rad', 'mae_rad', 'p95_abs_rad', 'max_abs
            'peak_over_rmse', 'sqrt2_compatible_4dp')
 TRIAL = PLAN + ('outcome', 'usable', 'paired', 'reason', 'source', 'goal_id', 'samples',
                 'duration_s', 'first_s', 'last_s', 'max_gap_s', 'moveit_action_state',
-                'controller_code', 'controller_text', 'source_sha256', 'status_sha256')
+                'controller_code', 'controller_text', 'source_sha256', 'status_sha256',
+                'stage', 'goal_sent', 'started_wall', 'ended_wall')
 
 
 def write_table(path, fields, records):
@@ -132,6 +133,8 @@ def read_trial(root, output, row, gap, allow_csv):
         return
     row['status_sha256'] = digest(status_path)
     status = read_json(status_path)
+    for name in ('stage', 'goal_sent', 'started_wall', 'ended_wall'):
+        row[name] = status.get(name)
     if type(status['success']) is not bool:
         raise ValueError('invalid execution outcome')
     row['moveit_action_state'] = status.get('moveit_action_state')

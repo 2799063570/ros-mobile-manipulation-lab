@@ -1,5 +1,6 @@
 """Qt workbench for the paired detection and real-workcell planning experiments."""
 from io import BytesIO
+import hashlib
 import json
 from collections import Counter
 import os
@@ -857,8 +858,9 @@ class PlanningTab(ExperimentTab):
 
         self.run(read, done, '正在读取 RViz 目标状态…')
 
-    def plan(self):
-        target = run_path(self.workspace, 'planning')
+    def plan(self, *, target=None):
+        if target is None:
+            target = run_path(self.workspace, 'planning')
         self.invalidate_pair()
 
         def done(result):
@@ -983,15 +985,18 @@ class PlanningTab(ExperimentTab):
     def preview(self):
         method = self.method.currentData()
         try:
-            data = read_json(self.pair / method / 'timing.json')
+            raw = (self.pair / method / 'timing.json').read_bytes()
+            data = json.loads(raw)
             request = read_json(self.pair / 'pair.json')['request']
             trajectory, state = RobotTrajectory(), RobotState()
             fill_message_args(trajectory, [data['trajectory']])
             fill_message_args(state, [request['start_state']])
             self.preview_publisher.publish(DisplayTrajectory(trajectory_start=state, trajectory=[trajectory]))
             self.status.setText('已发布 {} 轨迹预览'.format(PLANNERS[method]))
+            return hashlib.sha256(raw).hexdigest()
         except (ValueError, OSError, KeyError, TypeError) as error:
             self.status.setText(str(error))
+            return False
 
     def execute(self):
         self.run_motion(self.method.currentData())
@@ -1000,7 +1005,7 @@ class PlanningTab(ExperimentTab):
         if self.return_source is not None:
             self.run_motion(*self.return_source)
 
-    def run_motion(self, method, forward_run=None):
+    def run_motion(self, method, forward_run=None, *, trial_id=None, preview_sha256=None):
         returning = forward_run is not None
         message = ('将沿 {} 上次完成的轨迹返回起点。请确认机械臂已停稳在终点、现场安全且其他运动入口空闲。'
                    if returning else
@@ -1010,7 +1015,7 @@ class PlanningTab(ExperimentTab):
                                       QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
-        run_id = 'run-' + uuid4().hex
+        run_id = trial_id or ('run-' + uuid4().hex)
         pair = self.pair
 
         def done(result):
@@ -1025,9 +1030,15 @@ class PlanningTab(ExperimentTab):
             self.status.setText('{}。反馈采样 {} 点，到位最大误差 {:.4f} rad。'.format(
                 label, status['samples'], status['final_error_max_rad']))
 
-        arguments = [pair, method, '--run-id', run_id, '--allow-unpaired',
+        arguments = [pair, method, '--run-id', run_id,
                      '--joint-states', self.joint_topic, '--controller', self.controller,
                      '--execute-action', self.execute_action]
+        if trial_id is None:
+            arguments.append('--allow-unpaired')
+        else:
+            if not preview_sha256:
+                raise ValueError('请先预览所选轨迹')
+            arguments.extend(('--preview-sha256', preview_sha256))
         if returning:
             arguments.extend(('--return-from', forward_run))
         self.start_cli('execute', arguments, done, '正在复核并原路返回…' if returning else '正在复核并执行所选轨迹…')

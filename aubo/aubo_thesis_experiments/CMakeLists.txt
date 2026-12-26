@@ -33,7 +33,7 @@ endif()
 catkin_install_python(PROGRAMS scripts/record_experiment.py scripts/evaluate_experiment.py
   scripts/make_experiment_matrix.py scripts/audit_trajectory.py scripts/nsg_moveit_adapter.py
   scripts/paired_joint_experiment.py scripts/plot_paired_joints.py scripts/replay_audit.py
-  scripts/experiment_workbench.py scripts/analyze_detection.py scripts/sorting_console.py
+  scripts/experiment_workbench.py scripts/replay_workbench.py scripts/analyze_detection.py scripts/sorting_console.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(TARGETS audit_trajectory_node paired_planning_node RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(TARGETS aubo_thesis_rviz_goal_reader LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION})
