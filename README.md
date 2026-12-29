@@ -29,7 +29,11 @@ roslaunch aubo_mobile_bringup showcase.launch scenario:=nav_sorting
 [演示操作指南](docs/SHOWCASE.md)。
 
 
-https://github.com/user-attachments/assets/b636e380-9148-4471-b0e5-202318e15bf4
+
+
+https://github.com/user-attachments/assets/51001b4b-b090-4e72-b8da-26a8dd680dcc
+
+
 
 [下载高清版本（MP4，约 22.7 MB）](aubo/video_or_img/sorting_process.mp4)
 
